@@ -5,3 +5,9 @@
 .boss.miniboss-bar{left:29%;width:42%;padding:.44em .65em .2em;background:#211722e8;border:1px solid #8c626c;color:#ffcdaa}.miniboss-bar .hp{height:.74em}
 .panel.abyss-victory{background:linear-gradient(140deg,#352046,#191222 72%);border-color:#c495e5;box-shadow:inset 0 0 0 4px #533366,0 0 38px #a258c341}.abyss-victory .eyebrow{color:#e6b4ff}
 .forge-recipes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(185px,100%),1fr));gap:.55em;margin:.65em 0}.forge-recipe{display:flex;flex-direction:column;gap:.25em;padding:.55em;border:1px solid #62474f;background:#2d202a}.forge-recipe h3{font-size:1em;margin:0;color:#f2d39e}.forge-recipe strong{font-size:.85em;color:#d7ab78}.forge-recipe small{color:#e2c9ca}.forge-recipe button{margin-top:auto}
+button.steward-letter{all:unset;font:inherit;color:inherit;cursor:inherit}
+#game.has-experimental-view>canvas:not(.experimental-world){opacity:0}
+.experimental-world,.experimental-labels{position:absolute;inset:0;pointer-events:none}
+.experimental-world[hidden],.experimental-labels[hidden]{display:none}
+.experimental-labels{overflow:hidden}
+.experimental-labels>span{position:absolute;transform:translate(-50%,-50%);color:#ffe0af;background:#29212ce8;padding:.2em .42em;white-space:nowrap;text-transform:uppercase;font:700 clamp(7px,1vw,13px) monospace}

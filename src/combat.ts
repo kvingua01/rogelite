@@ -40,6 +40,10 @@ export class Combat extends Phaser.Scene {
  fx!:Phaser.GameObjects.Graphics
  keys!:Record<string,Phaser.Input.Keyboard.Key>
  mode='cover'
+ visualRevision=0
+ aimAngle=0
+ lastSwingUntil=0
+ projectPointer?: (x:number,y:number)=>Point
  castleLabels:Phaser.GameObjects.Text[]=[]
  castleWalls:ReturnType<typeof castleSolids>=[]
  foes:Foe[]=[]
@@ -86,6 +90,7 @@ export class Combat extends Phaser.Scene {
   cover(this.backdrop.clear())
  }
  showCastle(improvements:(name:string)=>number){
+  this.visualRevision++
   const inCastle=this.mode==='castle'
   this.mode='castle'
   if(!inCastle){
@@ -125,7 +130,7 @@ export class Combat extends Phaser.Scene {
  reset() {
   this.foes.forEach(foe=>foe.sprite.destroy())
   this.foes=[]; this.shots=[]; this.hazards=[]; this.flashes=[]; this.drops=[]; this.pillars=[]; this.pending=[]
-  this.wave=0;this.totalWaves=0
+  this.wave=0;this.totalWaves=0;this.lastSwingUntil=0
   this.fx.clear()
  }
  showRoom(dx=0,dy=0) {
@@ -193,6 +198,7 @@ export class Combat extends Phaser.Scene {
   this.drops.push(drop)
  }
  drawRoom() {
+  this.visualRevision++
   const {room,floor,rooms}=this.bridge
   const g=this.backdrop.clear()
   arena(g,floors[floor].palettes[room.patch],floor,room.id)
@@ -302,6 +308,7 @@ export class Combat extends Phaser.Scene {
   const b=this.bridge, weapon=b.loadout[b.slot],p=this.player
   if(!weapon)return
   this.nextAttack=this.elapsed+b.attackDelay(weapon)
+  this.lastSwingUntil=this.elapsed+150
   const elements:Effects={}
   for(const effect of Object.keys(relicElements) as Effect[]) if(b.relicLevel(relicElements[effect]))elements[effect]=1
   if(weapon.effect)elements[weapon.effect]=1
@@ -355,7 +362,10 @@ export class Combat extends Phaser.Scene {
   const b=this.bridge,k=this.keys,p=this.player
   const x=Number(k.D.isDown)-Number(k.A.isDown),y=Number(k.S.isDown)-Number(k.W.isDown)
   const before={x:p.x,y:p.y}
-  const aim=Math.atan2(this.input.activePointer.worldY-p.y,this.input.activePointer.worldX-p.x)
+  const pointer=this.input.activePointer
+  const target=this.projectPointer?.(pointer.x,pointer.y)??{x:pointer.worldX,y:pointer.worldY}
+  const aim=Math.atan2(target.y-p.y,target.x-p.x)
+  this.aimAngle=aim
   p.setFlipX(Math.cos(aim)<0)
   if(this.rollQueued&&this.elapsed>=this.nextRoll) {
    const a=x||y?Math.atan2(y,x):aim

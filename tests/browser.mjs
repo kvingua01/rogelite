@@ -749,6 +749,108 @@ try {
  assert.ok(healing.waveSizes.every(size=>size===3))
  assert.ok(healing.survivesReentry&&healing.accessible&&healing.collected,JSON.stringify(healing))
  assert.deepEqual([healing.countAfterFour,healing.countAfterReclear,healing.final],[0,0,0])
+ // Opt-in renderer uses the same Phaser scene, hitboxes, HUD, and save.
+ const progression=await read(g=>{
+  g.castle()
+  return JSON.stringify(g.save)
+ })
+ assert.equal(await page.locator('.experimental-world').count(),0)
+ await atStation('Main Hall')
+ const steward=page.getByRole('heading',{name:'The steward',exact:true})
+ await steward.click({position:{x:5,y:5}})
+ await steward.waitFor()
+ await page.locator('.steward-letter').click()
+ await page.getByRole('heading',{name:'Experimental settings'}).waitFor()
+ await page.getByRole('button',{name:'Experimental 3D',exact:true}).click()
+ await page.locator('.experimental-world').waitFor()
+ assert.equal(await read(g=>g.graphicsMode),'3d')
+ assert.equal(await read(g=>JSON.stringify(g.save)),progression)
+ await page.getByRole('button',{name:'Back',exact:true}).click()
+ await page.keyboard.press('Escape')
+ const beforeWalk=await read(g=>[g.scene.player.x,g.scene.player.y])
+ await page.keyboard.down('KeyD')
+ await page.waitForTimeout(240)
+ await page.keyboard.up('KeyD')
+ assert.ok(await read(g=>g.scene.player.x)>beforeWalk[0])
+ assert.ok(await read(g=>g.renderer3d.world.children.length)>50)
+ if(process.env.CURSED_KNIGHT_TEST_CAPTURES)await page.screenshot({path:'/tmp/cursed-knight-3d-castle.png'})
+ await atStation('Dungeon Gate')
+ await page.getByRole('button',{name:'Begin descent'}).click()
+ for(let floor=0;floor<4;floor++){
+  await read(g=>{
+   g.enter(g.rooms.find(r=>r.kind==='Combat').id,0,0)
+   g.scene.invulnerable=Infinity
+  })
+  // Explicitly progress the fixture to the next floor after each rendered check.
+  const aiming=await read(async g=>{
+   const {W,H}=await import('/src/art.ts')
+   const scene=g.scene, renderer=g.renderer3d
+   const target=scene.foes[0]
+   const expectedX=target.x,expectedY=target.y
+   renderer.frame(performance.now())
+   const point=renderer.camera.position.clone().set(expectedX,0,expectedY).project(renderer.camera)
+   const world=renderer.groundPoint((point.x+1)*W/2,(1-point.y)*H/2)
+   const actor=renderer.actorsByFoe.get(target)
+   return {accurate:Math.hypot(world.x-expectedX,world.y-expectedY)<.01,
+    actor:!!actor&&Math.abs(actor.root.position.x-expectedX)<6&&Math.abs(actor.root.position.z-expectedY)<6,
+    rendered:renderer.renderer.info.render.triangles>200,floor:g.floor}
+  })
+  assert.deepEqual(aiming,{accurate:true,actor:true,rendered:true,floor})
+  if(floor<3)await read(g=>g.beginFloor(g.floor+1))
+ }
+ await read(g=>{
+  const scene=g.scene
+  g.beginFloor(0)
+  g.enter(g.rooms.find(r=>r.kind==='Miniboss').id,0,0)
+  const mini=scene.foes[0]
+  scene.player.setPosition(220,144)
+  mini.x=255;mini.y=144;mini.next=scene.elapsed;mini.attacks=0;mini.miniWarning=undefined
+  scene.invulnerable=Infinity
+  scene.enemy(mini,.016)
+  g.renderer3d.frame(performance.now())
+ })
+ assert.ok(await read(g=>g.renderer3d.markers.some(({mesh})=>mesh.visible&&mesh.material.color.getHex()===0xff7866)))
+ if(process.env.CURSED_KNIGHT_TEST_CAPTURES)await page.screenshot({path:'/tmp/cursed-knight-3d-dungeon.png'})
+ await read(g=>{
+  const scene=g.scene
+  g.beginFloor(0)
+  g.enter(g.rooms.find(r=>r.kind==='Combat').id,0,0)
+  scene.player.setPosition(220,144)
+  scene.invulnerable=Infinity
+  scene.nextAttack=0
+  g.slot=1
+  const foe=scene.foes[0]
+  foe.x=267;foe.y=144;foe.slowPower=1;foe.slow=Infinity;foe.next=Infinity
+  g.renderer3d.frame(performance.now())
+ })
+ const screen=await read(g=>{
+  const foe=g.scene.foes[0]
+  const point=g.renderer3d.camera.position.clone().set(foe.x,0,foe.y).project(g.renderer3d.camera)
+  return {x:(point.x+1)/2,y:(1-point.y)/2}
+ })
+ const viewport=await page.locator('.experimental-world').boundingBox()
+ await page.mouse.click(viewport.x+screen.x*viewport.width,viewport.y+screen.y*viewport.height)
+ let connected=false
+ for(let attempt=0;attempt<50&&!connected;attempt++){
+  await page.waitForTimeout(40)
+  connected=await read(g=>g.scene.foes.some(foe=>foe.hp<foe.max))
+ }
+ assert.ok(connected,JSON.stringify(await read(g=>({aim:g.scene.aimAngle,player:[g.scene.player.x,g.scene.player.y],targets:g.scene.foes.map(f=>[f.x,f.y]),shots:g.scene.shots.map(s=>[s.x,s.y,s.friendly]),next:g.scene.nextAttack}))))
+ await read(g=>g.castle())
+ await atStation('Main Hall')
+ await page.locator('.steward-letter').click()
+ await page.getByRole('button',{name:'Classic 2D',exact:true}).click()
+ assert.equal(await page.locator('.experimental-world').count(),0)
+ assert.equal(await read(g=>g.scene.projectPointer),undefined)
+ assert.equal(await read(g=>localStorage.getItem('cursed-knight-graphics')),'2d')
+ await page.getByRole('button',{name:'Experimental 3D',exact:true}).click()
+ await page.locator('.experimental-world').waitFor()
+ await page.reload()
+ await page.locator('.experimental-world').waitFor()
+ assert.equal(await read(g=>JSON.stringify(g.save)),progression)
+ await page.locator('.experimental-world').dispatchEvent('webglcontextlost')
+ assert.equal(await page.locator('.experimental-world').count(),0)
+ assert.equal(await read(g=>localStorage.getItem('cursed-knight-graphics')),'2d')
  assert.deepEqual(errors,[])
  console.log('Chromium smoke test passed')
 } finally {

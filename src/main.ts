@@ -7,10 +7,13 @@ import { relicEffect } from './relic-effects'
 import { economy, goldMultiplierForFloor, healingRoomInterval, relicSlotCount } from './balance'
 import { type Building } from './castle'
 import { abyssalWeapon, bossMaterials, emptyBossMaterials, hasRecipeMaterials, payRecipe, recipeCost, recipes } from './materials'
+import type { ExperimentalRenderer } from './render3d'
 import './style.css'
 
 const hud=document.querySelector<HTMLElement>('#hud')!
 const overlay=document.querySelector<HTMLElement>('#overlay')!
+const experimentalAvailable=import.meta.env.DEV||import.meta.env.VITE_EXPERIMENTAL_3D==='1'
+const graphicsKey='cursed-knight-graphics'
 const saveKey='cursed-knight-v1'
 const selectWeapon=(name:string)=>weapons.find(w=>w.name===name)!
 const numerals=['','I','II','III']
@@ -55,13 +58,21 @@ class Game implements CombatBridge {
  mandatory=false
  hasSavedGame=false
  castleHUD=''
+ private renderer3d?:ExperimentalRenderer
+ private graphicsRequest=0
+ private graphicsMessage=''
+ private graphicsMode:'2d'|'3d'='2d'
  constructor(){
   let raw:null|string=null
   try { raw=localStorage.getItem(saveKey) } catch { /* Private browsing can block storage. */ }
   this.save=decode(raw)
   this.hasSavedGame=raw!==null
   this.scene.bridge=this
-  new Phaser.Game({type:Phaser.AUTO,parent:'game',width:W,height:H,pixelArt:true,roundPixels:true,backgroundColor:'#201722',scene:[this.scene],input:{keyboard:{capture:[32]}}})
+  const engine=new Phaser.Game({type:Phaser.AUTO,parent:'game',width:W,height:H,pixelArt:true,roundPixels:true,backgroundColor:'#201722',scene:[this.scene],input:{keyboard:{capture:[32]}}})
+  if(experimentalAvailable)engine.events.on(Phaser.Core.Events.POST_RENDER,()=>{
+   if(!this.renderer3d)return
+   try{this.renderer3d.frame(performance.now())}catch{this.graphicsFallback()}
+  })
   this.main()
   document.querySelector('#help')!.addEventListener('click',()=>{if(!this.mandatory)this.settings(this.returnAction())})
   window.addEventListener('keydown',event=>{
@@ -94,7 +105,62 @@ class Game implements CombatBridge {
    if(!this.paused&&event.code==='KeyG') this.interact()
   })
  }
- ready(){if(this.hasSavedGame)this.castle()}
+ ready(){
+  if(this.hasSavedGame)this.castle()
+  if(experimentalAvailable)try{
+   if(localStorage.getItem(graphicsKey)==='3d')void this.setGraphics('3d')
+  }catch{/* Keep the default when browser storage is unavailable. */}
+ }
+ private saveGraphics(){
+  try{localStorage.setItem(graphicsKey,this.graphicsMode)}catch{/* The selected mode still works in this session. */}
+ }
+ private graphicsFallback(){
+  void this.setGraphics('2d')
+  this.graphicsMessage='Experimental 3D could not start. Classic 2D is active.'
+  if(this.menu==='experimental')this.experimentalMenu()
+ }
+ private async setGraphics(mode:'2d'|'3d'){
+  const request=++this.graphicsRequest
+  if(mode==='2d'){
+   this.scene.projectPointer=undefined
+   const renderer=this.renderer3d
+   this.renderer3d=undefined
+   this.graphicsMode='2d'
+   renderer?.dispose()
+   this.saveGraphics()
+   return
+  }
+  if(!experimentalAvailable||this.renderer3d)return
+  let renderer:ExperimentalRenderer|undefined
+  try{
+   const {ExperimentalRenderer}=await import('./render3d')
+   if(request!==this.graphicsRequest)return
+   renderer=new ExperimentalRenderer(this.scene,document.querySelector<HTMLElement>('#game')!,()=>this.graphicsFallback())
+   renderer.frame(performance.now())
+   this.renderer3d=renderer
+   this.scene.projectPointer=(x,y)=>renderer!.groundPoint(x,y)
+   this.graphicsMode='3d'
+   this.saveGraphics()
+  }catch{
+   renderer?.dispose()
+   if(request===this.graphicsRequest)this.graphicsFallback()
+  }
+ }
+ private experimentalMenu(){
+  if(!experimentalAvailable||this.scene.mode!=='castle'||this.scene.castleStation()?.name!=='Main Hall')return
+  const choose=async(mode:'2d'|'3d')=>{
+   this.graphicsMessage=''
+   await this.setGraphics(mode)
+   if(this.menu==='experimental')this.experimentalMenu()
+  }
+  this.dialog('Graphics','Experimental settings',this.graphicsMessage,[
+   {title:'Classic 2D',disabled:this.graphicsMode==='2d',action:()=>void choose('2d')},
+   {title:'Experimental 3D',disabled:this.graphicsMode==='3d',action:()=>void choose('3d')},
+   {title:'Back',action:()=>this.castleInteract()},
+  ])
+  this.menu='experimental'
+ }
+
  persist(){try {localStorage.setItem(saveKey,JSON.stringify(this.save));this.hasSavedGame=true} catch {this.notice('Browser storage is unavailable')}}
  level(name:string){return this.save.upgrades[name]??0}
  relicLevel(name:string){return this.equipped.some(relic=>relic?.name===name)?this.levels.get(name)??0:0}
@@ -421,7 +487,20 @@ class Game implements CombatBridge {
   this.sound(290)
   switch(station.name){
    case 'Blacksmith': this.craft();break
-   case 'Main Hall': this.dialog(station.name,station.person,station.line,[{title:'Back to castle',action:()=>this.castle()}]);break
+   case 'Main Hall': {
+    this.dialog(station.name,station.person,station.line,[{title:'Back to castle',action:()=>this.castle()}])
+    if(experimentalAvailable){
+     const title=overlay.querySelector('h2')!
+     const letter=station.person.lastIndexOf('e')
+     const trigger=document.createElement('button')
+     trigger.type='button'
+     trigger.className='steward-letter'
+     trigger.textContent=station.person[letter]
+     trigger.onclick=()=>this.experimentalMenu()
+     title.replaceChildren(station.person.slice(0,letter),trigger,station.person.slice(letter+1))
+    }
+    break
+   }
    case 'Dungeon Gate': this.challengeMenu(station.line);break
    default: this.improve(station.name,station.person,station.line)
   }

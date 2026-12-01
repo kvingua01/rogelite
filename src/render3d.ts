@@ -1,0 +1,522 @@
+import {
+ AmbientLight, BoxGeometry, CanvasTexture, CircleGeometry, CylinderGeometry,
+ DirectionalLight, DoubleSide, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial,
+ MeshLambertMaterial, NearestFilter, NearestMipmapNearestFilter, OrthographicCamera,
+ Plane, PlaneGeometry, Raycaster, RepeatWrapping, RingGeometry, Scene, SRGBColorSpace,
+ TorusGeometry, Vector2, Vector3, WebGLRenderer, type BufferGeometry, type Material,
+} from 'three'
+import { H, tones, W } from './art'
+import { castleHeight, castleWidth, stationPoint, stations } from './castle'
+import type { Combat } from './combat'
+import { floors } from './dungeon'
+import type { Weapon } from './data'
+
+const elements:Record<string,number>={fire:0xff9167,poison:0x9bda85,frost:0x9bddff,lightning:0xffdc77,shadow:0xd29bf5}
+const width=W+48
+const height=width*H/W
+const wall=0x79717f
+const cloth=0x913945
+const tileColors=[0x847281,0x607861,0x986451,0x604483]
+const ground=new Plane(new Vector3(0,1,0),0)
+type Model={root:Group;limbs?:Group[];weapon?:Group}
+type Marker={mesh:Mesh<BufferGeometry,MeshBasicMaterial>}
+type Property<T> = T extends (infer Item)[] ? Item : never
+type Foe=Property<Combat['foes']>
+
+// Gameplay x/y maps directly to world x/z. All gameplay and collision stay in Phaser.
+export class ExperimentalRenderer {
+ readonly scene=new Scene()
+ readonly camera=new OrthographicCamera(-width/2,width/2,height/2,-height/2,1,1800)
+ readonly renderer:WebGLRenderer
+ private readonly world=new Group()
+ private readonly actors=new Group()
+ private readonly fx=new Group()
+ private readonly materials=new Map<number,MeshLambertMaterial>()
+ private readonly floorMaterials=new Map<string,MeshLambertMaterial>()
+ private readonly textures:CanvasTexture[]=[]
+ private readonly cube=new BoxGeometry(1,1,1)
+ private readonly stone=new IcosahedronGeometry(1,0)
+ private readonly cylinder=new CylinderGeometry(1,1,1,8)
+ private readonly disc=new CircleGeometry(1,32).rotateX(-Math.PI/2)
+ private readonly ring=new RingGeometry(.9,1,48).rotateX(-Math.PI/2)
+ private readonly arc=new RingGeometry(.91,1,22,1,-.82,1.64).rotateX(Math.PI/2)
+ private readonly floorPlane=new PlaneGeometry(1,1).rotateX(-Math.PI/2)
+ private readonly torus=new TorusGeometry(1,.12,5,14)
+ private readonly cameraCenter=new Vector3()
+ private readonly cameraGoal=new Vector3()
+ private readonly ray=new Raycaster()
+ private readonly ndc=new Vector2()
+ private readonly projected=new Vector3()
+ private readonly actorsByFoe=new Map<Foe,Model>()
+ private readonly enemyPools=new Map<string,Model[]>()
+ private readonly markers:Marker[]=[]
+ private readonly shots:Mesh<BufferGeometry,MeshBasicMaterial>[]=[]
+ private readonly drops:Group[]=[]
+ private readonly labels=document.createElement('div')
+ private readonly knight:Model
+ private currentWeapon?:Weapon
+ private revision=-1
+ private previousMode=''
+ private lastTime=0
+ private markerCount=0
+ private failed=false
+
+ constructor(private readonly source:Combat,private readonly host:HTMLElement,private readonly fallback:()=>void){
+  this.renderer=new WebGLRenderer({antialias:false,powerPreference:'high-performance',alpha:false})
+  this.renderer.setPixelRatio(Math.min(1.5,window.devicePixelRatio||1))
+  this.renderer.setSize(960,540,false)
+  this.renderer.setClearColor(0x14121d)
+  this.renderer.domElement.className='experimental-world'
+  this.renderer.domElement.setAttribute('aria-hidden','true')
+  this.renderer.domElement.addEventListener('webglcontextlost',this.onContextLost)
+  this.labels.className='experimental-labels'
+  this.labels.setAttribute('aria-hidden','true')
+  this.scene.add(this.world,this.actors,this.fx,new AmbientLight(0xded0e3,1.45))
+  const key=new DirectionalLight(0xffd4a4,2.15)
+  key.position.set(-180,300,70)
+  this.scene.add(key)
+  this.knight=this.model('knight',0)
+  this.actors.add(this.knight.root)
+  this.host.append(this.renderer.domElement,this.labels)
+ }
+ private readonly onContextLost=(event:Event)=>{
+  event.preventDefault()
+  this.failed=true
+  this.fallback()
+ }
+ private material(color:number){
+  let material=this.materials.get(color)
+  if(!material){material=new MeshLambertMaterial({color});this.materials.set(color,material)}
+  return material
+ }
+ private mesh(parent:Group,geometry:BufferGeometry,color:number,x:number,y:number,z:number,w:number,h:number,d:number){
+  const mesh=new Mesh(geometry,this.material(color))
+  mesh.position.set(x,y,z)
+  mesh.scale.set(w,h,d)
+  parent.add(mesh)
+  return mesh
+ }
+ private block(parent:Group,color:number,x:number,y:number,z:number,w:number,h:number,d:number){
+  return this.mesh(parent,this.cube,color,x,y,z,w,h,d)
+ }
+ private floor(x:number,z:number,w:number,d:number,color:number,tile:number,elevation=-.15){
+  const id=[color,w,d,tile].join(':')
+  let material=this.floorMaterials.get(id)
+  if(!material){
+   const texture=document.createElement('canvas')
+   texture.width=texture.height=32
+   const ctx=texture.getContext('2d')!
+   ctx.fillStyle='#929292'
+   ctx.fillRect(0,0,32,32)
+   for(let row=0;row<2;row++)for(let col=0;col<2;col++){
+    const x=col*16,y=row*16
+    ctx.fillStyle=['#d6d6d6','#c8c8c8','#c0c0c0','#cecece'][row*2+col]
+    ctx.fillRect(x+1,y+1,15,15)
+    ctx.fillStyle='#ebebeb'
+    ctx.fillRect(x+1,y+1,14,1)
+    for(let k=0;k<9;k++){
+     ctx.fillStyle=k%3===0?'#a9a9a9':'#bbbbbb'
+     ctx.fillRect(x+2+(k*7+row)%13,y+3+(k*5+col)%11,k%3+1,1)
+    }
+   }
+   const map=new CanvasTexture(texture)
+   map.colorSpace=SRGBColorSpace
+   map.magFilter=NearestFilter
+   map.minFilter=NearestMipmapNearestFilter
+   map.wrapS=map.wrapT=RepeatWrapping
+   map.repeat.set(w/tile,d/tile)
+   this.textures.push(map)
+   material=new MeshLambertMaterial({color,map})
+   this.floorMaterials.set(id,material)
+  }
+  const slab=new Mesh(this.floorPlane,material)
+  slab.position.set(x,elevation,z)
+  slab.scale.set(w,1,d)
+  this.world.add(slab)
+ }
+ private model(type:string,kind:number):Model{
+  const root=new Group()
+  const knight=type==='knight'
+  const npc=type==='npc'
+  const boss=type==='boss'
+  const abyss=type==='abyss'
+  const ghost=abyss&&kind===2
+  const brute=abyss&&kind===3
+  const armor=knight?0xc1c9d7:npc?kind:abyss?0x614388:tones[kind%tones.length]
+  const trim=knight?0x75819d:npc?0x60546c:boss?0xe4ad66:0x5b4d62
+  const face=npc?0xc7a180:0x392e48
+  const main=brute?1.32:1
+  const body=this.block(root,armor,0,11.8,0,12*main,10,8)
+  body.rotation.y=.06
+  this.block(root,trim,0,8.6,3.8,12*main,2,1.8)
+  this.block(root,knight?0xe5e7ec:armor,0,18,0,10,8,9)
+  this.block(root,face,0,18.5,4.6,8,2.7,1)
+  if(!npc){
+   const glow=abyss?0xf0afff:knight?0x303b50:0xffd27e
+   for(const x of [-2.2,2.2])this.block(root,glow,x,18.5,5.25,1.25,1.15,.6)
+  }
+  if(knight||boss)this.block(root,cloth,0,10,-4.6,11,12,2).rotation.x=-.12
+  if(boss)for(const x of [-3.5,0,3.5])this.block(root,0xe4ad66,x,22,0,1.5,x?4:5,2)
+  if(ghost)this.mesh(root,this.stone,0x875cba,0,5,0,7,8,6)
+  const limbs:Group[]=[]
+  for(const side of [-1,1]){
+   const arm=new Group()
+   arm.position.set(side*(7.3*main),14,0)
+   this.block(arm,trim,0,-.6,0,4.5,4.5,5)
+   this.block(arm,armor,0,-4,0,3.5,5,3.5)
+   root.add(arm)
+   if(!ghost){
+    const leg=new Group()
+    leg.position.set(side*3,7,0)
+    this.block(leg,trim,0,-3.3,0,4,6.5,4)
+    this.block(leg,armor,0,-6.3,1,4.6,2.6,5.6)
+    root.add(leg)
+    limbs.push(leg)
+   }
+  }
+  const weapon=new Group()
+  weapon.position.set(8,10,2.4)
+  root.add(weapon)
+  if(!knight&&!npc){
+   if(kind===1&&!boss)this.bow(weapon,0x673b72)
+   else if(!ghost)this.sword(weapon,boss?0xf2ba65:0xb9a3b5,12)
+  }
+  return {root,limbs,weapon}
+ }
+ private sword(group:Group,tone:number,length:number){
+  this.block(group,0x48313b,0,0,0,2,4,2)
+  this.block(group,0xc89767,0,2,0,6,1.4,2)
+  this.block(group,tone,0,length/2+3,0,2.5,length,1.6)
+  this.mesh(group,this.cylinder,tone,0,length+3,0,1.25,2.3,.85)
+ }
+ private bow(group:Group,tone:number){
+  const curve=this.mesh(group,this.torus,tone,0,3,0,5,8,1.5)
+  curve.rotation.z=.15
+  this.block(group,0xe1ccaa,-4.8,3,0,.55,12,.55)
+ }
+ private equip(weapon?:Weapon|null){
+  if(weapon===this.currentWeapon)return
+  this.currentWeapon=weapon??undefined
+  const hand=this.knight.weapon!
+  hand.clear()
+  if(!weapon)return
+  const tone=weapon.effect?elements[weapon.effect]:0xd9e1eb
+  if(weapon.slot&&/Bow/i.test(weapon.name))this.bow(hand,0xba805d)
+  else if(/Hammer|Axe/.test(weapon.name)){
+   this.block(hand,0x78523e,0,4,0,2,13,2)
+   this.block(hand,tone,0,11,0,weapon.name.includes('Hammer')?8:6,4,4)
+  }else if(/Wand|Staff/.test(weapon.name)){
+   this.block(hand,0x9e725c,0,5,0,2,15,2)
+   this.mesh(hand,this.stone,tone,0,13,0,3,3,3)
+  }else this.sword(hand,tone,weapon.name.includes('Greatsword')?19:weapon.name.includes('Pike')?17:10)
+ }
+ private doorway(x:number,z:number,eastWest:boolean,locked:boolean,hidden=false){
+  const door=new Group()
+  door.position.set(x,0,z)
+  door.rotation.y=eastWest?Math.PI/2:0
+  this.world.add(door)
+  for(const side of [-1,1]){
+   this.block(door,wall,side*13,7,0,5,14,7)
+   this.block(door,0xada0a5,side*13,14,0,7,3,9)
+  }
+  this.block(door,wall,0,15,0,29,4,7)
+  if(hidden||locked){
+   this.block(door,hidden?wall:0x5d3344,0,6,0,23,12,4)
+   if(!hidden)this.block(door,0xd48572,0,6,2.5,5,4,1)
+  }else this.block(door,0xbb8a60,0,.55,0,22,1,8)
+ }
+ private chest(x:number,z:number,used:boolean,kind:string){
+  this.block(this.world,0x30222f,x,3,z,24,6,15)
+  const tint=used?0x62576c:kind==='Shop'?0x9c6570:0xa07752
+  this.block(this.world,tint,x,8,z,24,5,15)
+  this.block(this.world,tint,x,11,z+(used?-5:0),24,3,used?3:13)
+  for(const offset of [-8,8])this.block(this.world,0xc9a06c,x+offset,9,z,1.6,7,15.5)
+  if(!used)this.block(this.world,0xffcd77,x,7.5,z+7.8,3.5,4,1.6)
+ }
+ private portal(x:number,z:number){
+  const rune=this.mesh(this.world,this.torus,0xb87de9,x,15,z,15,16,8)
+  rune.rotation.z=.08
+  this.block(this.world,0x644678,x,2,z,32,3,11)
+  this.mesh(this.world,this.stone,0x382451,x,14,z,11,13,2.5)
+ }
+ private dungeon(){
+  const {floor,room,rooms}=this.source.bridge
+  this.floor(W/2,H/2,W+28,H+26,floors[floor].palettes[room.patch],32)
+  const sides=new Set<string>()
+  for(const id of room.neighbors){
+   const other=rooms[id]
+   const dx=other.x-room.x,dy=other.y-room.y
+   sides.add(dx+','+dy)
+   this.doorway(W/2+dx*(W/2-10),H/2+dy*(H/2-10),!!dx,this.source.locked,other.kind==='Secret'&&!other.seen)
+  }
+  for(const side of [-1,1]){
+   for(const x of [0,80,160,224,288,352,432,512]){
+    const door=x===224||x===288
+    const depth=side<0?10:H-10
+    const len=door?34:72
+    this.block(this.world,wall,x,side>0?2:7,depth,len,side>0?4:14,11)
+   }
+   if(!sides.has('0,'+side))this.block(this.world,wall,W/2,5,side<0?10:H-10,40,10,11)
+   const split=sides.has(side+',0')
+   for(const [start,end] of split?[[16,H/2-20],[H/2+20,H-16]]:[[16,H-16]]){
+    this.block(this.world,wall,side<0?9:W-9,4,(start+end)/2,9,8,end-start)
+   }
+  }
+  for(const p of this.source.pillars){
+   this.mesh(this.world,this.cylinder,wall,p.x,8,p.y,p.r,16,p.r)
+   this.mesh(this.world,this.cylinder,tileColors[floor],p.x,17,p.y,p.r+1,3,p.r+1)
+  }
+  for(const x of [50,120,391,462])for(const z of [31,H-31]){
+   this.block(this.world,0x514452,x,3,z,7,5,7)
+   this.mesh(this.world,this.stone,floor===3?0xc26bf0:0xf4a75d,x,8,z,3,5,3)
+  }
+  for(let i=0;i<9;i++){
+   const x=32+(i*67+room.id*13)%447,z=i%2?45:239
+   this.mesh(this.world,this.stone,tileColors[floor],x,1,z,4+i%4,2+i%3,3).rotation.y=i*.8
+  }
+  if(room.portal)this.portal(W/2,H/2)
+  else if(!['Entry','Combat','Trap','Miniboss','Boss'].includes(room.kind))this.chest(W/2,H/2,room.used,room.kind)
+ }
+ private castle(){
+  this.floor(castleWidth/2,castleHeight/2,castleWidth,castleHeight,0x5b655d,32)
+  this.floor(castleWidth/2,267,castleWidth-34,80,0x7a6970,32,-.08)
+  for(const s of stations){
+   this.floor(s.x+s.w/2,s.y+s.h/2,s.w,s.h,s.color,32,0)
+   this.floor(s.x+s.w/2,s.y+s.h/2,64,72,0x493442,22,.08)
+   const back=s.south?s.y+11:s.y+s.h-11
+   for(const x of [s.x+17,s.x+s.w-17]){
+    this.block(this.world,0x594b58,x,7,back,7,14,7)
+    this.mesh(this.world,this.stone,0xffbc77,x,15,back,3,5,3)
+   }
+   const npc=stationPoint(s)
+   const model=this.model('npc',s.color)
+   model.root.position.set(npc.x,0,npc.y)
+   model.root.rotation.y=s.south?0:Math.PI
+   this.world.add(model.root)
+   const entry=s.south?s.y+s.h:s.y
+   this.doorway(npc.x,entry,false,false)
+   this.block(this.world,s.color,npc.x,21,entry,13,7,2)
+   const sign=document.createElement('span')
+   sign.textContent=s.name
+   this.labels.append(sign)
+   if(s.name==='Dungeon Gate')this.portal(npc.x+28,npc.y-14)
+   else if(s.name==='Treasury'||s.name==='Blacksmith')this.chest(s.x+s.w-24,npc.y,false,s.name)
+   else this.mesh(this.world,this.cylinder,0x9c7259,s.x+s.w-24,4,npc.y,6,8,6)
+  }
+  for(const rect of this.source.castleWalls){
+   if(stations.some(s=>{
+    const npc=stationPoint(s)
+    return rect.w===12&&rect.h===16&&rect.x===npc.x-6&&rect.y===npc.y-8
+   }))continue
+   const x=rect.x+rect.w/2,z=rect.y+rect.h/2
+   if(rect.x===484&&rect.y===270){
+    this.block(this.world,0x877a86,x,3,z,rect.w,6,rect.h)
+    this.block(this.world,0x497f8b,x,6.1,z,rect.w-8,.7,rect.h-8)
+    this.block(this.world,0x9cc5c8,x-6,6.5,z-3,12,.5,1.8)
+    continue
+   }
+   const isWall=rect.w>40||rect.h>40
+   const tall=isWall?(rect.w>rect.h&&z>280?6:13):8
+   this.block(this.world,isWall?wall:0x806550,x,tall/2,z,rect.w,tall,rect.h)
+   this.block(this.world,isWall?0xa096a3:0xad8766,x,tall,z,rect.w+1,1.4,rect.h+1)
+  }
+  for(const side of [0,1]){
+   this.block(this.world,wall,castleWidth/2,6,side*castleHeight,castleWidth,12,10)
+   this.block(this.world,wall,side*castleWidth,6,castleHeight/2,10,12,castleHeight)
+  }
+ }
+ private foeStyle(foe:Foe){return foe.boss?'boss':foe.abyss?'abyss':foe.large?'mini':'foe'}
+ private updateActors(time:number){
+  const source=this.source
+  const moving=source.mode==='run'?Math.hypot(source.velocity.x,source.velocity.y)>10:
+   Object.values(source.keys).some(key=>key.isDown)
+  const main=this.knight
+  main.root.position.set(source.player.x,0,source.player.y)
+  this.marker(source.player.x,source.player.y,9,0x211b2a,.52,true)
+  main.root.rotation.y=source.mode==='run'?Math.PI/2-source.aimAngle:source.player.flipX?-Math.PI/2:0
+  main.root.scale.y=source.elapsed<source.rollUntil?.63:1
+  this.equip(source.mode==='run'?source.bridge.loadout[source.bridge.slot]:undefined)
+  main.weapon!.rotation.z=source.elapsed<source.lastSwingUntil?-.95:.35
+  main.limbs?.forEach((limb,index)=>limb.rotation.x=moving?Math.sin(time/78+index*Math.PI)*.35:0)
+  const present=new Set(source.foes.filter(foe=>foe.hp>0))
+  for(const [foe,model] of this.actorsByFoe){
+   if(present.has(foe))continue
+   const key=this.foeStyle(foe)+foe.kind
+   const pool=this.enemyPools.get(key)??[]
+   model.root.removeFromParent()
+   pool.push(model)
+   this.enemyPools.set(key,pool)
+   this.actorsByFoe.delete(foe)
+  }
+  for(const foe of present){
+   let model=this.actorsByFoe.get(foe)
+   if(!model){
+    const type=this.foeStyle(foe)
+    model=this.enemyPools.get(type+foe.kind)?.pop()??this.model(type,foe.kind)
+    this.actors.add(model.root)
+    this.actorsByFoe.set(foe,model)
+   }
+   const size=foe.radius/8
+   model.root.position.set(foe.x,foe.abyss&&foe.kind===2&&!foe.boss?3+Math.sin(time/130):0,foe.y)
+   model.root.rotation.y=Math.atan2(source.player.x-foe.x,source.player.y-foe.y)
+   model.root.scale.set(size,size*(foe.strike>source.elapsed?.89:1),size)
+   if(model.weapon)model.weapon.rotation.z=foe.strike>source.elapsed?-1:.3
+   this.marker(foe.x,foe.y,foe.radius,0x211b2a,.52,true)
+   if(foe.elite)this.marker(foe.x,foe.y,foe.radius+2,0xffcd78,.8)
+   if(foe.hp<foe.max){
+    const bar=foe.hp/foe.max*foe.radius*2
+    this.marker(foe.x-foe.radius+bar/2,foe.y+foe.radius+6,bar,0xdf877c,.95,false,true,2)
+   }
+  }
+ }
+ private marker(x:number,z:number,r:number,color:number,opacity:number,filled=false,straight=false,depth=2,angle?:number){
+  let entry=this.markers[this.markerCount++]
+  if(!entry){
+   const mesh=new Mesh(this.ring,new MeshBasicMaterial({transparent:true,depthWrite:false,side:DoubleSide}))
+   mesh.renderOrder=3
+   entry={mesh}
+   this.markers.push(entry)
+   this.fx.add(mesh)
+  }
+  const mesh=entry.mesh
+  mesh.visible=true
+  mesh.geometry=straight?this.cube:filled?this.disc:angle===undefined?this.ring:this.arc
+  mesh.material.color.setHex(color)
+  mesh.material.opacity=opacity
+  mesh.position.set(x,.45,z)
+  mesh.rotation.y=-(angle??0)
+  mesh.scale.set(r,straight?.4:1,straight?depth:r)
+ }
+ private beam(x:number,z:number,angle:number,length:number){
+  this.marker(x+Math.cos(angle)*length/2,z+Math.sin(angle)*length/2,length,0xff7866,.92,false,true,2,angle)
+ }
+ private drawEffects(time:number){
+  this.markerCount=0
+  const source=this.source
+  if(source.mode==='run'){
+   for(const h of source.hazards){
+    if(h.life<=source.elapsed)continue
+    const active=source.elapsed>=(h.activeAt??0)
+    this.marker(h.x,h.y,h.r,h.color,active?.38:.18,true)
+    this.marker(h.x,h.y,h.r,active?h.color:0xffa083,.9)
+   }
+   for(const f of source.foes){
+    if(f.hp<=0)continue
+    const preview=f.strikePreview
+    if(preview){
+     if(preview.angle===undefined)this.marker(f.x,f.y,preview.range,0xff7866,.85)
+     else this.beam(f.x,f.y,preview.angle,preview.range)
+    }
+    const warning=f.miniWarning
+    if(warning){
+     if(warning.attack==='eruption'){
+      this.marker(warning.aim.x,warning.aim.y,25+f.phase*3,0xff6d5d,.25,true)
+      this.marker(warning.aim.x,warning.aim.y,25+f.phase*3,0xff6d5d,.85)
+     }else if(['phase','spin','slam','spiral','summon'].includes(warning.attack))this.marker(f.x,f.y,f.radius+9,0xff7866,.85)
+     else this.beam(f.x,f.y,warning.angle,Math.min(135,Math.hypot(warning.aim.x-f.x,warning.aim.y-f.y)))
+    }
+   }
+   for(const f of source.flashes){
+    const p=f.life/f.max
+    this.marker(f.x,f.y,f.r*(f.angle===undefined?1.05-p*.5:1),f.color,p,false,false,2,f.angle)
+   }
+  }
+  for(let index=0;index<Math.max(this.shots.length,source.shots.length);index++){
+   const shot=source.mode==='run'?source.shots[index]:undefined
+   let mesh=this.shots[index]
+   if(shot&&!mesh){
+    mesh=new Mesh(this.stone,new MeshBasicMaterial())
+    this.shots.push(mesh)
+    this.fx.add(mesh)
+   }
+   if(!mesh)continue
+   mesh.visible=!!shot
+   if(!shot)continue
+   mesh.geometry=shot.crescent?this.torus:this.stone
+   mesh.position.set(shot.x,3.4,shot.y)
+   mesh.rotation.set(shot.crescent?Math.PI/2:0,-Math.atan2(shot.vy,shot.vx),0)
+   mesh.scale.set(shot.crescent?6:5,shot.crescent?6:2.5,2.6)
+   mesh.material.color.setHex(elements[Object.keys(shot.effects)[0]]??(shot.friendly?0xffd486:0xff759a))
+  }
+  for(let index=0;index<Math.max(this.drops.length,source.drops.length);index++){
+   const pickup=source.mode==='run'?source.drops[index]:undefined
+   let model=this.drops[index]
+   if(pickup&&!model){
+    model=new Group()
+    this.mesh(model,this.cylinder,0x7fddad,0,0,0,3.6,5,3.6)
+    this.block(model,0xd3b682,0,3.5,0,3,2,3)
+    this.drops.push(model)
+    this.fx.add(model)
+   }
+   if(!model)continue
+   model.visible=!!pickup
+   if(!pickup)continue
+   model.position.set(pickup.x,5+Math.sin(time/210)*1.6,pickup.y)
+   model.rotation.y=time/620
+  }
+ }
+ private placeCamera(time:number){
+  const {player,mode}=this.source
+  const castle=mode==='castle'
+  const vertical=height/(300/Math.hypot(300,205))
+  this.cameraGoal.set(
+   castle?Math.max(width/2,Math.min(castleWidth-width/2,player.x)):W/2+(player.x-W/2)*.055,
+   0,
+   castle?Math.max(vertical/2,Math.min(castleHeight-vertical/2,player.y)):H/2+(player.y-H/2)*.055,
+  )
+  if(this.previousMode!==mode)this.cameraCenter.copy(this.cameraGoal)
+  else this.cameraCenter.lerp(this.cameraGoal,1-Math.exp(-Math.min(50,Math.max(0,time-this.lastTime))/116))
+  this.camera.position.set(this.cameraCenter.x,300,this.cameraCenter.z+205)
+  this.camera.lookAt(this.cameraCenter)
+  this.camera.updateMatrixWorld()
+  this.lastTime=time
+  this.previousMode=mode
+ }
+ groundPoint(x:number,y:number){
+  this.ndc.set(x/W*2-1,1-y/H*2)
+  this.ray.setFromCamera(this.ndc,this.camera)
+  if(!this.ray.ray.intersectPlane(ground,this.projected))return {x,y}
+  return {x:this.projected.x,y:this.projected.z}
+ }
+ frame(time:number){
+  if(this.failed)return
+  const {mode,player,visualRevision}=this.source
+  const visible=!!player&&(mode==='castle'||mode==='run')
+  this.renderer.domElement.hidden=!visible
+  this.labels.hidden=!visible||mode!=='castle'
+  this.host.classList.toggle('has-experimental-view',visible)
+  if(!visible)return
+  if(visualRevision!==this.revision){
+   this.world.clear()
+   this.labels.replaceChildren()
+   if(mode==='castle')this.castle()
+   else this.dungeon()
+   this.revision=visualRevision
+  }
+  this.placeCamera(time)
+  this.drawEffects(time)
+  this.updateActors(time)
+  for(const marker of this.markers.slice(this.markerCount))marker.mesh.visible=false
+  if(mode==='castle')stations.forEach((s,index)=>{
+   const label=this.labels.children[index] as HTMLSpanElement
+   this.projected.set(s.x+s.w/2,5,s.y+23).project(this.camera)
+   label.style.left=(this.projected.x*.5+.5)*100+'%'
+   label.style.top=(.5-this.projected.y*.5)*100+'%'
+  })
+  this.renderer.render(this.scene,this.camera)
+ }
+ dispose(){
+  this.renderer.domElement.removeEventListener('webglcontextlost',this.onContextLost)
+  this.renderer.domElement.remove()
+  this.labels.remove()
+  this.host.classList.remove('has-experimental-view')
+  const geometries=[this.cube,this.stone,this.cylinder,this.disc,this.ring,this.arc,this.floorPlane,this.torus]
+  const materials:Material[]=[...this.materials.values(),...this.floorMaterials.values(),...this.markers.map(entry=>entry.mesh.material),...this.shots.map(mesh=>mesh.material)]
+  for(const geometry of geometries)geometry.dispose()
+  for(const material of materials)material.dispose()
+  for(const texture of this.textures)texture.dispose()
+  this.scene.clear()
+  this.renderer.dispose()
+  this.renderer.forceContextLoss()
+ }
+}
