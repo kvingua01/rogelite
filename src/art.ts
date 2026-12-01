@@ -1,4 +1,5 @@
 import Phaser from 'phaser'
+import { floorMonsters } from './floor-monsters'
 
 export const W = 512, H = 288
 export const tones = [0xbcc5d3,0x9caf80,0xba88d3,0xe1a170,0x83bbb1,0xd98590,0xc8ba7e]
@@ -46,6 +47,19 @@ export function textures(scene: Phaser.Scene) {
   g.fillStyle(0x2a202d).fillRect(7,10,3,3).fillRect(14,10,3,3).fillRect(10,16,4,2)
   g.fillStyle(0xffdf9c).fillRect(8,10,1,1).fillRect(15,10,1,1)
  }))
+ for(const [id,monster] of Object.entries(floorMonsters))make('monster-'+id,24,g=>{
+  const parts=[...monster.body].sort((a,b)=>a[2]-b[2])
+  for(const [x,y,,w,h,,color] of parts){
+   const left=Math.round(12+x-w/2),top=Math.round(23-y-h/2)
+   g.fillStyle(0x251c28).fillRect(left-1,top-1,w+2,h+2)
+   g.fillStyle(color).fillRect(left,top,w,h)
+  }
+  if(monster.motion==='scuttle'||monster.motion==='stride'){
+   g.lineStyle(2,monster.color)
+   for(const side of [-1,1])for(let i=0;i<(monster.motion==='scuttle'?3:2);i++)
+    g.lineBetween(12+side*4,16+i,12+side*(7+i),22-i)
+  }
+ })
  ;[0xd9d3bb,0x90aa71,0xca7458].forEach((tone,i)=>make('boss'+i,24,g=>{
   const dark=[0x343043,0x344234,0x422234][i]
   const accent=[0x9a628e,0xced98a,0xffb267][i]

@@ -1,3 +1,4 @@
+import { floorMonsters, monsterRosters, type MonsterId } from './floor-monsters'
 import Phaser from 'phaser'
 import { abyssDecor, arena, cover, drawAbyssPortal, H, textures, tones, W } from './art'
 import { type Effect, type Relic, type Weapon } from './data'
@@ -18,12 +19,13 @@ const weaponRelicSynergies=[
 ] as const
 const effectColor:Record<Effect,number> = {fire:0xff9167,poison:0x9bda85,frost:0x9bddff,lightning:0xffdc77,shadow:0xd29bf5}
 const relicElements:Record<Effect,string>={fire:'Cinder Heart',poison:'Bog Idol',frost:'Rime Seal',lightning:'Forked Bolt',shadow:'Dusk Crown'}
+const meleeContactTime=1000
 type Effects = Partial<Record<Effect,number>>
 type Point = {x:number;y:number}
 type Volley = {limit:number; spent:Map<Foe,number>; affected:Set<Foe>}
-type Shot = Point & {vx:number;vy:number;life:number;canHitAt:number;height?:number;vy3d?:number;damage:number;friendly:boolean;effects:Effects;pierce:number;bounce:number;home:number;hit:Set<Foe>;volley?:Volley;crescent?:boolean}
-type Foe = Point & {sprite:Phaser.GameObjects.Image; hp:number;max:number;kind:number;elite:boolean;effect?:Effect;large:boolean;boss:boolean;next:number;meleeInRangeSince?:number;angle:number;slow:number;slowPower:number;burn:number;dot:number;phase:number;role:'melee'|'ranged'|'special';flank:number;strike:number;strikePreview?:{angle?:number;range:number};attacks:number;echo:{time:number;angle:number;count:number;speed:number}|null;radius:number;damage:number;mini?:Profile;miniWarning?:{attack:Attack|'phase';aim:Point;angle:number;at:number};resistUntil:number;guardUntil:number;pursuit:number;abyss?:AbyssProfile;summoned?:boolean}
-type Hazard = Point & {r:number;life:number;activeAt?:number;damage:number;color:number;environmental?:true}
+type Shot = Point & {attackHit?:{spent:boolean}; seeking?:boolean; root?:boolean;vx:number;vy:number;life:number;canHitAt:number;height?:number;vy3d?:number;damage:number;friendly:boolean;effects:Effects;pierce:number;bounce:number;home:number;hit:Set<Foe>;volley?:Volley;crescent?:boolean}
+type Foe = Point & {monster?:MonsterId; charge?:{angle:number;until:number;damage:number}; trail?:{until:number;next:number;hit:{spent:boolean}};sprite:Phaser.GameObjects.Image; hp:number;max:number;kind:number;elite:boolean;effect?:Effect;large:boolean;boss:boolean;next:number;meleeInRangeSince?:number;angle:number;slow:number;slowPower:number;burn:number;dot:number;phase:number;role:'melee'|'ranged'|'special';flank:number;strike:number;strikePreview?:{angle?:number;range:number};attacks:number;echo:{time:number;angle:number;count:number;speed:number}|null;radius:number;damage:number;mini?:Profile;miniWarning?:{attack:Attack|'phase';aim:Point;angle:number;at:number};resistUntil:number;guardUntil:number;pursuit:number;abyss?:AbyssProfile;summoned?:boolean}
+type Hazard = Point & {style?:'cloud'|'fire'|'wave'; origin?:Point; start?:number; hit?:{spent:boolean};r:number;life:number;activeAt?:number;damage:number;color:number;environmental?:true}
 type Flash = Point & {life:number;max:number;color:number;angle?:number;r:number}
 export interface CombatBridge {
  slot:0|1; loadout:readonly [Weapon,Weapon|null]; paused:boolean; floor:number; room:Room; rooms:Room[]; hp:number; maxHP:number;
@@ -43,8 +45,9 @@ export class Combat extends Phaser.Scene {
  visualRevision=0
  aimAngle=0
  lastSwingUntil=0
- thirdPerson?:{movement(x:number,y:number):Point; aim():{angle:number;pitch:number}; readonly attacking:boolean}
+ firstPerson?:{movement(x:number,y:number):Point; aim():{angle:number;pitch:number;heading:number;muzzle:Point}; readonly attacking:boolean}
  private shotPitch?:number
+ private muzzle?:Point
  castleLabels:Phaser.GameObjects.Text[]=[]
  castleWalls:ReturnType<typeof castleSolids>=[]
  foes:Foe[]=[]
@@ -81,7 +84,7 @@ export class Combat extends Phaser.Scene {
   this.input.on('pointerdown',(pointer:Phaser.Input.Pointer)=>{
    if(pointer.leftButtonDown()&&this.mode==='run'&&!this.bridge.paused)this.attackQueued=true
   })
-  this.input.on('wheel',()=>{if(!this.thirdPerson&&this.mode==='run'&&!this.bridge.paused)this.bridge.switchWeapon()})
+  this.input.on('wheel',()=>{if(!this.firstPerson&&this.mode==='run'&&!this.bridge.paused)this.bridge.switchWeapon()})
   this.showCover()
   this.bridge.ready()
  }
@@ -119,7 +122,7 @@ export class Combat extends Phaser.Scene {
   const {D,A,S,W}=this.keys
   const p=this.player
   const horizontal=Number(D.isDown)-Number(A.isDown),vertical=Number(S.isDown)-Number(W.isDown)
-  const {x:dx,y:dy}=this.thirdPerson?.movement(horizontal,vertical)??{x:horizontal,y:vertical}
+  const {x:dx,y:dy}=this.firstPerson?.movement(horizontal,vertical)??{x:horizontal,y:vertical}
   const magnitude=Math.hypot(dx,dy)
   if(magnitude){
    const pace=132*delta/magnitude
@@ -173,6 +176,16 @@ export class Combat extends Phaser.Scene {
   const spawns=Phaser.Utils.Array.Shuffle(sites)
    .filter(site=>Math.hypot(site.x-this.player.x,site.y-this.player.y)>=76&&this.arenaOpen(site,13))
    .slice(0,waveSize)
+  const roster=monsterRosters[floor]
+  if(roster){
+   const picks=Phaser.Utils.Array.Shuffle([...roster])
+   spawns.forEach(({x,y},i)=>{
+    const id=picks[i]
+    this.spawn(x,y,floorMonsters[id].kind,false,false,i===0,id)
+    this.flash(x,y,16,0x9bc5e1)
+   })
+   return
+  }
   let specials=0
   // Neither the regular floor caster nor the Abyssal Sorcerer belongs in combat waves.
   const kinds=floor===3?[0,1,2,3]:[0,1,2,3,5,6]
@@ -236,7 +249,7 @@ export class Combat extends Phaser.Scene {
    g.fillStyle(0x473044).fillRect(W/2-2,H/2-3,4,5)
   }
  }
- spawn(x:number,y:number,kind:number,boss=false,large=false,allowSpecial=true) {
+ spawn(x:number,y:number,kind:number,boss=false,large=false,allowSpecial=true,monster?:MonsterId) {
   const {floor,challenge}=this.bridge
   const abyss=floor===3?(boss?overlordPhases[0]:abyssEnemies[kind]):undefined
   const eliteChance=floor===3?(challenge.has('Elite Host')?.64:.38):(challenge.has('Elite Host')?.42:encounters.eliteShare+floor*.035)
@@ -245,10 +258,11 @@ export class Combat extends Phaser.Scene {
   const effect=!large&&allowSpecial&&Math.random()<.19?elements[(kind+floor)%elements.length]:undefined
   const role=large||elite||effect||(allowSpecial&&kind>=2&&Math.random()<encounters.specialShare)?'special':'melee'
   const max=(abyss?.hp??(boss?encounters.bossHealth[floor]:large?encounters.minibossHealth[floor]:Math.round(encounters.basicHealth[floor]*[1.16,.85,.94,1.11,1,.89,.96][kind])))*(elite?1.8:1)*(large&&challenge.has('Iron Bosses')?1.45:1)
-  const sprite=this.add.image(x,y,boss?'boss'+floor:abyss?'abyss'+kind:'foe'+kind).setScale(boss?2.65:large?1.8:1).setDepth(3)
+  const sprite=this.add.image(x,y,monster?'monster-'+monster:boss?'boss'+floor:abyss?'abyss'+kind:'foe'+kind).setScale(boss?2.65:large?1.8:1).setDepth(3)
   if(effect) sprite.setTint(effectColor[effect])
   if(elite&&!effect) sprite.setTint(0xf2d393)
-  const foe:Foe={x,y,sprite,kind,boss,large,elite,effect,abyss,max,hp:max,next:this.elapsed,angle:0,slow:0,slowPower:0,burn:0,dot:0,phase:0,role,flank:(this.foes.length%2?1:-1),strike:0,resistUntil:0,guardUntil:0,pursuit:0,mini:large&&!boss?minibosses[floor][this.bridge.room.patch]:undefined,attacks:0,echo:null,radius:boss?(abyss?25:21):large?15:abyss&&kind===3?13:8,damage:(abyss?.damage??(boss?encounters.bossDamage[floor]:large?encounters.minibossDamage[floor]:encounters.basicDamage[floor]+kind%3))+(elite?encounters.eliteBonusDamage:0)+(effect?2:0)}
+  const foe:Foe={x,y,sprite,monster,kind,boss,large,elite,effect,abyss,max,hp:max,next:this.elapsed,angle:0,slow:0,slowPower:0,burn:0,dot:0,phase:0,role,flank:(this.foes.length%2?1:-1),strike:0,resistUntil:0,guardUntil:0,pursuit:0,mini:large&&!boss?minibosses[floor][this.bridge.room.patch]:undefined,attacks:0,echo:null,radius:boss?(abyss?25:21):large?15:abyss&&kind===3?13:8,damage:(abyss?.damage??(boss?encounters.bossDamage[floor]:large?encounters.minibossDamage[floor]:encounters.basicDamage[floor]+kind%3))+(elite?encounters.eliteBonusDamage:0)+(effect?2:0)}
+  if(monster)foe.role=floorMonsters[monster].role
   this.foes.push(foe)
   return foe
  }
@@ -304,8 +318,8 @@ export class Combat extends Phaser.Scene {
  projectile(x:number,y:number,angle:number,speed:number,range:number,damage:number,friendly:boolean,effects:Effects={},pierce=0,bounce=0,home=0,volley?:Volley) {
   if(this.shots.length>=220)return
   const shot:Shot={x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,life:range/speed*1000,canHitAt:this.elapsed+(!friendly&&Math.hypot(x-this.player.x,y-this.player.y)<52?300:0),damage,friendly,effects,pierce,bounce,home,hit:new Set(),volley}
-  if(friendly&&this.thirdPerson&&this.shotPitch!==undefined&&this.bridge.slot===1){
-   const offset={x:x+Math.cos(angle)*8,y:y+Math.sin(angle)*8}
+  if(friendly&&this.firstPerson&&this.shotPitch!==undefined&&this.bridge.slot===1){
+   const offset=this.muzzle??{x,y}
    if(offset.x>=19&&offset.x<=W-19&&offset.y>=19&&offset.y<=H-19&&this.arenaSight({x,y},offset)){
     shot.x=offset.x;shot.y=offset.y
    }
@@ -374,16 +388,17 @@ export class Combat extends Phaser.Scene {
  move(delta:number) {
   const b=this.bridge,k=this.keys,p=this.player
   const horizontal=Number(k.D.isDown)-Number(k.A.isDown),vertical=Number(k.S.isDown)-Number(k.W.isDown)
-  const {x,y}=this.thirdPerson?.movement(horizontal,vertical)??{x:horizontal,y:vertical}
+  const {x,y}=this.firstPerson?.movement(horizontal,vertical)??{x:horizontal,y:vertical}
   const before={x:p.x,y:p.y}
   const pointer=this.input.activePointer
-  const look=this.thirdPerson?.aim()
+  const look=this.firstPerson?.aim()
   const aim=look?.angle??Math.atan2(pointer.worldY-p.y,pointer.worldX-p.x)
   this.shotPitch=look?.pitch
+  this.muzzle=look?.muzzle
   this.aimAngle=aim
   p.setFlipX(Math.cos(aim)<0)
   if(this.rollQueued&&this.elapsed>=this.nextRoll) {
-   const a=x||y?Math.atan2(y,x):aim
+   const a=x||y?Math.atan2(y,x):(look?.heading??aim)
    this.dx=Math.cos(a);this.dy=Math.sin(a)
    this.rollUntil=this.elapsed+205
    this.invulnerable=Math.max(this.invulnerable,this.rollUntil)
@@ -410,7 +425,7 @@ export class Combat extends Phaser.Scene {
   this.velocity={x:(p.x-before.x)/delta,y:(p.y-before.y)/delta}
   p.setAlpha(this.elapsed<this.invulnerable?.65:1)
   p.setScale(1,this.elapsed<this.rollUntil?.8:x||y?1+Math.sin(this.elapsed/52)*.045:1)
-  if((this.thirdPerson?this.thirdPerson.attacking:this.attackQueued||this.input.activePointer.leftButtonDown())&&this.elapsed>=this.nextAttack&&this.elapsed>=this.rollUntil) this.attack(aim)
+  if((this.firstPerson?this.firstPerson.attacking:this.attackQueued||this.input.activePointer.leftButtonDown())&&this.elapsed>=this.nextAttack&&this.elapsed>=this.rollUntil) this.attack(aim)
   this.attackQueued=false
   for(const index of this.relicQueued)this.activate(index)
   this.relicQueued.clear()
@@ -679,7 +694,7 @@ export class Combat extends Phaser.Scene {
    return false
   }
   foe.meleeInRangeSince??=this.elapsed
-  return this.elapsed-foe.meleeInRangeSince>=1000
+  return this.elapsed-foe.meleeInRangeSince>=meleeContactTime
  }
  tickAbyss(foe:Foe,delta:number){
   const p=this.player
@@ -742,7 +757,152 @@ export class Combat extends Phaser.Scene {
    .setAlpha(Math.min(1,foe.sprite.alpha+delta*7))
   if(foe.burn>this.elapsed)this.damage(foe,foe.dot*delta)
  }
+ private monsterAttack(foe:Foe,id:MonsterId,angle:number){
+  const {x,y,damage}=foe
+  const color=floorMonsters[id].color
+  const speed=enemyTiming.projectileSpeed+this.bridge.floor*12
+  const attackHit={spent:false}
+  const fire=(from:Point,direction:number,velocity:number,reach:number,effect?:Effect)=>{
+   const shot=this.projectile(from.x,from.y,direction,velocity,reach,damage,false,effect?{[effect]:1}:{})
+   if(shot)shot.attackHit=attackHit
+   return shot
+  }
+  const strike=(direction:number,reach:number,amount:number)=>{
+   foe.strike=this.elapsed+160
+   foe.angle=direction
+   this.flash(foe.x,foe.y,reach,color,direction)
+   const p=this.player
+   const bearing=Math.atan2(p.y-foe.y,p.x-foe.x)
+   if(Math.hypot(p.x-foe.x,p.y-foe.y)<reach&&this.arenaSight(foe,p)&&
+      Math.abs(Phaser.Math.Angle.Wrap(bearing-direction))<1.05)this.hitPlayer(amount)
+  }
+  const charge=(direction:number,amount:number,duration=460)=>{
+   foe.angle=direction
+   foe.strike=this.elapsed+duration
+   foe.charge={angle:direction,until:this.elapsed+duration,damage:amount}
+   this.flash(foe.x,foe.y,25,color,direction)
+  }
+  switch(id){
+   case 'wolf':
+    charge(angle,damage)
+    break
+   case 'hound':
+    charge(angle,damage/2,275)
+    this.queue(foe,305,()=>{
+     const p=this.player
+     charge(Math.atan2(p.y-foe.y,p.x-foe.x),damage/2,275)
+    })
+    break
+   case 'spider':
+    for(const offset of [-.28,0,.28])fire(foe,angle+offset,speed,275,'poison')
+    break
+   case 'mushroom':{
+    const p=this.player
+    const distance=Math.min(113,Math.hypot(p.x-x,p.y-y)*.89)
+    const center={x:x+Math.cos(angle)*distance,y:y+Math.sin(angle)*distance}
+    if(this.arenaSight(foe,center)&&this.arenaOpen(center,5))
+     this.hazards.push({...center,origin:{x,y},r:24,start:this.elapsed,life:this.elapsed+940,damage,color,style:'cloud',hit:{spent:false}})
+    break
+   }
+   case 'tree':{
+    const shot=fire(foe,angle,speed*.82,64)
+    if(shot)shot.root=true
+    break
+   }
+   case 'crawler':{
+    const count=this.bridge.challenge.has('Projectile Storm')?12:8
+    for(let i=0;i<count;i++)fire(foe,angle+.18+i*Math.PI*2/count,speed,225)
+    break
+   }
+   case 'witch':{
+    const shot=fire(foe,angle,speed*.72,175,'shadow')
+    if(shot)shot.seeking=true
+    break
+   }
+   case 'knight':
+    for(let i=0;i<3;i++)this.queue(foe,i*215,()=>strike(angle+(i-1)*.24,34,damage/3))
+    break
+   case 'imp':
+    for(let i=0;i<3;i++)this.queue(foe,i*125,()=>fire(foe,angle+(i-1)*.13,speed,280,'fire'))
+    break
+   case 'golem':
+    this.hazards.push({x,y,r:87,start:this.elapsed,life:this.elapsed+800,damage,color,style:'wave',hit:{spent:false}})
+    break
+   case 'serpent':
+    foe.trail={until:this.elapsed+980,next:this.elapsed,hit:{spent:false}}
+    break
+   case 'warlock':
+    if(foe.attacks%2)for(let i=0;i<3;i++)this.queue(foe,i*190,()=>{
+     const count=this.bridge.challenge.has('Projectile Storm')?9:5
+     for(let j=0;j<count;j++)fire(foe,angle+i*.34+j*Math.PI*2/count,speed,275,'fire')
+    })
+    else{
+     const distance=Math.min(105,Math.hypot(this.player.x-x,this.player.y-y)*.73)
+     const center={x:x+Math.cos(angle)*distance,y:y+Math.sin(angle)*distance}
+     if(this.arenaSight(foe,center)&&this.arenaOpen(center,5))
+      this.hazards.push({...center,origin:{x,y},r:22,start:this.elapsed,life:this.elapsed+315,damage,color,style:'fire',hit:{spent:false}})
+    }
+    break
+  }
+ }
+ private tickFloorMonster(foe:Foe,id:MonsterId,delta:number){
+  const p=this.player
+  const profile=floorMonsters[id]
+  const melee=foe.role==='melee'
+  const range=Math.hypot(p.x-foe.x,p.y-foe.y)
+  const angle=Math.atan2(p.y-foe.y,p.x-foe.x)
+  if(range<=profile.reach&&this.elapsed>=foe.next&&this.arenaSight(foe,p)){
+   const cooldown=melee?enemyTiming.meleeCooldown:foe.role==='ranged'?enemyTiming.rangedCooldown:enemyTiming.specialCooldown
+   const interval=cooldown*(foe.elite?.8:1)/regularAttackRate
+   // Keep the old contact limit between melee attacks without delaying the first attack.
+   foe.next=this.elapsed+(melee?Math.max(meleeContactTime,interval):interval)
+   foe.attacks++
+   foe.angle=angle
+   foe.strike=this.elapsed+160
+   this.monsterAttack(foe,id,angle)
+  }
+  const charging=foe.charge&&this.elapsed<foe.charge.until?foe.charge:undefined
+  const desired=melee?17:id==='serpent'?34:105
+  const speed=((melee?enemyTiming.meleeSpeed:enemyTiming.rangedSpeed)+this.bridge.floor*7)*
+   (foe.elite?enemyTiming.eliteSpeed:1)*(this.bridge.challenge.has('Swift Foes')?1.27:1)*
+   (foe.slow>this.elapsed?1-foe.slowPower:1)
+  const direction=charging?.angle??(range<=desired?angle+foe.flank*Math.PI/2:angle+(melee?foe.flank*.25:0))
+  const step=charging||range>desired||(!melee&&range>74)?speed*delta:0
+  const before={x:foe.x,y:foe.y}
+  this.arenaStep(foe,direction,step,foe.radius)
+  if(!charging&&step>0&&Math.hypot(before.x-foe.x,before.y-foe.y)<step*.35)
+   this.arenaStep(foe,angle+foe.flank*1.25,step,foe.radius)
+  for(const other of this.foes){
+   if(other===foe||other.hp<=0)continue
+   const dx=foe.x-other.x,dy=foe.y-other.y,gap=Math.hypot(dx,dy)
+   if(gap>0&&gap<foe.radius+other.radius)this.arenaStep(foe,Math.atan2(dy,dx),delta*26,foe.radius)
+  }
+  if(charging&&charging.damage>0&&Math.hypot(p.x-foe.x,p.y-foe.y)<24&&this.arenaSight(foe,p)){
+   this.hitPlayer(charging.damage)
+   charging.damage=0
+   foe.flank*=-1
+  }
+  if(foe.trail&&this.elapsed<foe.trail.until&&this.elapsed>=foe.trail.next){
+   foe.trail.next=this.elapsed+180
+   this.hazards.push({x:foe.x,y:foe.y,r:13,start:this.elapsed,life:this.elapsed+840,damage:foe.damage,color:profile.color,style:'fire',hit:foe.trail.hit})
+  }
+  const striking=foe.strike>this.elapsed
+  const cycle=this.elapsed/130+foe.kind
+  const flutter=Math.sin(cycle)
+  const pulse=profile.motion==='pulse'?flutter*.08:0
+  foe.sprite.setPosition(foe.x,foe.y+(profile.motion==='hover'?flutter*2:0)).setFlipX(p.x<foe.x)
+   .setScale(1+pulse+(striking?.13:0),1-pulse-(striking?.11:0))
+   .setRotation(profile.motion==='slither'?flutter*.18:profile.motion==='scuttle'?flutter*.09:0)
+   .setAlpha(Math.min(1,foe.sprite.alpha+delta*7))
+  if(foe.burn>this.elapsed)this.damage(foe,foe.dot*delta)
+ }
+ hazardRadius(h:Hazard){
+  if(h.style==='wave')return h.r*clamp((this.elapsed-h.start!)/(h.life-h.start!),0,1)
+  if(h.style==='cloud')return h.r*clamp((this.elapsed-h.start!)/230,.25,1)
+  return h.r
+ }
  enemy(foe:Foe,delta:number) {
+  if(foe.monster){this.tickFloorMonster(foe,foe.monster,delta);return}
   if(foe.abyss){this.tickAbyss(foe,delta);return}
   if(foe.mini){this.tickMiniboss(foe,foe.mini,delta);return}
   const p=this.player,b=this.bridge
@@ -796,7 +956,7 @@ export class Combat extends Phaser.Scene {
      const reach=foe.large?48:encounters.meleeReach
      this.flash(foe.x,foe.y,reach,color,foe.angle)
      const impactAngle=Math.atan2(p.y-foe.y,p.x-foe.x)
-     if(Phaser.Math.Distance.Between(p.x,p.y,foe.x,foe.y)<reach&&Math.abs(Phaser.Math.Angle.Wrap(impactAngle-foe.angle))<1.3)this.hitPlayer(foe.damage)
+     if(Phaser.Math.Distance.Between(p.x,p.y,foe.x,foe.y)<reach&&(!this.firstPerson||this.arenaSight(foe,p))&&Math.abs(Phaser.Math.Angle.Wrap(impactAngle-foe.angle))<1.3)this.hitPlayer(foe.damage)
     }
     if(foe.boss||pattern===3)this.prepareStrike(foe,pattern===3?reach:48,strike,angle)
     else strike()
@@ -856,6 +1016,11 @@ export class Combat extends Phaser.Scene {
  collision(shot:Shot,dt:number,delta:number) {
   const p=this.player
   const previous={x:shot.x,y:shot.y}
+  if(shot.seeking){
+   const angle=Phaser.Math.Angle.RotateTo(Math.atan2(shot.vy,shot.vx),Math.atan2(p.y-shot.y,p.x-shot.x),delta*1.35)
+   const speed=Math.hypot(shot.vx,shot.vy)
+   shot.vx=Math.cos(angle)*speed;shot.vy=Math.sin(angle)*speed
+  }
   if(shot.home) {
    const target=this.foes.find(f=>f.hp>0&&!shot.hit.has(f)&&Phaser.Math.Distance.Between(f.x,f.y,shot.x,shot.y)<82*shot.home)
    if(target) {
@@ -892,7 +1057,15 @@ export class Combat extends Phaser.Scene {
     }
     if(shot.pierce--<=0) return false
    }
-  } else if(this.elapsed>=shot.canHitAt&&Phaser.Math.Distance.Between(p.x,p.y,shot.x,shot.y)<9) {this.hitPlayer(shot.damage);return false}
+  } else if((shot.attackHit||this.firstPerson)&&!this.arenaSight(previous,shot))return false
+  else if(this.elapsed>=shot.canHitAt&&Phaser.Math.Distance.Between(p.x,p.y,shot.x,shot.y)<9){
+   if(!shot.attackHit)this.hitPlayer(shot.damage)
+   else if(!shot.attackHit.spent&&this.elapsed>=this.invulnerable){
+    shot.attackHit.spent=true
+    this.hitPlayer(shot.damage)
+   }
+   return false
+  }
   return shot.life>0
  }
  hitPlayer(amount:number,environmental=false) {
@@ -906,8 +1079,8 @@ export class Combat extends Phaser.Scene {
   for(const h of this.hazards) {
    if(this.elapsed>=h.life)continue
    const active=this.elapsed>=(h.activeAt??0)
-   g.fillStyle(h.color,active?.25:.09).fillCircle(h.x,h.y,h.r)
-   g.lineStyle(active?1:2,active?h.color:0xffa083,.8).strokeCircle(h.x,h.y,h.r)
+   if(h.style!=='wave')g.fillStyle(h.color,active?.25:.09).fillCircle(h.x,h.y,this.hazardRadius(h))
+   g.lineStyle(h.style==='wave'?4:active?1:2,active?h.color:0xffa083,.8).strokeCircle(h.x,h.y,this.hazardRadius(h))
   }
   for(const f of this.foes) if(f.hp>0){
    const preview=f.strikePreview
@@ -937,6 +1110,7 @@ export class Combat extends Phaser.Scene {
    const color=effect?effectColor[effect]:shot.friendly?0xf7e3ad:0xf188a7
    g.lineStyle(1,color,.55).lineBetween(shot.x,shot.y,shot.x-shot.vx*.024,shot.y-shot.vy*.024)
    if(shot.crescent)g.lineStyle(3,color,.9).beginPath().arc(shot.x,shot.y,11,Math.atan2(shot.vy,shot.vx)-1.1,Math.atan2(shot.vy,shot.vx)+1.1).strokePath()
+   else if(shot.root)g.lineStyle(5,0xa9905c).lineBetween(shot.x,shot.y,shot.x-shot.vx*.09,shot.y-shot.vy*.09)
    else g.fillStyle(color).fillRect(shot.x-1,shot.y-1,3,3)
   }
   for(const d of this.drops) g.fillStyle(0x71bf9c).fillRect(d.x-3,d.y-4,6,8).fillStyle(0xe3f0ca).fillRect(d.x-1,d.y-3,2,4)
@@ -968,7 +1142,17 @@ export class Combat extends Phaser.Scene {
   }
   this.shots=this.shots.filter(shot=>this.collision(shot,dt,delta))
   this.hazards=this.hazards.filter(h=>h.life>this.elapsed)
-  for(const h of this.hazards) if(this.elapsed>=(h.activeAt??0)&&Phaser.Math.Distance.Between(h.x,h.y,this.player.x,this.player.y)<h.r) this.hitPlayer(h.damage,h.environmental)
+  for(const h of this.hazards){
+   if(this.elapsed<(h.activeAt??0)||h.hit?.spent)continue
+   const distance=Math.hypot(h.x-this.player.x,h.y-this.player.y)
+   const contact=h.style==='wave'?Math.abs(distance-this.hazardRadius(h))<8:distance<this.hazardRadius(h)
+   if(!contact||h.style&&(!this.arenaSight(h,this.player)||h.origin&&!this.arenaSight(h.origin,this.player)))continue
+   if(h.hit){
+    if(this.elapsed<this.invulnerable)continue
+    h.hit.spent=true
+   }
+   this.hitPlayer(h.damage,h.environmental)
+  }
   if(b.paused||this.mode!=='run') return
   this.drops=this.drops.filter(d=>{
    if(Phaser.Math.Distance.Between(d.x,d.y,this.player.x,this.player.y)>12||b.hp>=b.maxHP) return true

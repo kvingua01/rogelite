@@ -1,8 +1,9 @@
+import { floorMonsters, type MonsterId } from './floor-monsters'
 import {
  AmbientLight, Box3, BoxGeometry, CanvasTexture, CircleGeometry, CylinderGeometry,
  DirectionalLight, DoubleSide, Fog, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial,
  MeshLambertMaterial, NearestFilter, NearestMipmapNearestFilter,
- Plane, PlaneGeometry, Ray, RepeatWrapping, RingGeometry, Scene, SRGBColorSpace,
+ PerspectiveCamera, Plane, PlaneGeometry, Ray, RepeatWrapping, RingGeometry, Scene, SRGBColorSpace,
  TorusGeometry, Vector3, WebGLRenderer, type BufferGeometry, type Material,
 } from 'three'
 import { H, tones, W } from './art'
@@ -10,7 +11,7 @@ import { castleHeight, castleWidth, stationPoint, stations } from './castle'
 import type { Combat } from './combat'
 import { floors } from './dungeon'
 import type { Weapon } from './data'
-import { ChaseCamera, ThirdPersonInput } from './third-person'
+import { EyeCamera, FirstPersonInput } from './first-person'
 
 const elements:Record<string,number>={fire:0xff9167,poison:0x9bda85,frost:0x9bddff,lightning:0xffdc77,shadow:0xd29bf5}
 const wall=0x79717f
@@ -25,9 +26,9 @@ type Foe=Property<Combat['foes']>
 // Gameplay x/y maps directly to world x/z. All gameplay and collision stay in Phaser.
 export class ExperimentalRenderer {
  readonly scene=new Scene()
- readonly chase=new ChaseCamera()
- readonly camera=this.chase.camera
- readonly controls:ThirdPersonInput
+ readonly eye=new EyeCamera()
+ readonly camera=this.eye.camera
+ readonly controls:FirstPersonInput
  readonly renderer:WebGLRenderer
  private readonly world=new Group()
  private readonly actors=new Group()
@@ -59,7 +60,11 @@ export class ExperimentalRenderer {
  private readonly shots:Mesh<BufferGeometry,MeshBasicMaterial>[]=[]
  private readonly drops:Group[]=[]
  private readonly labels=document.createElement('div')
- private readonly knight:Model
+ private readonly handsScene=new Scene()
+ private readonly handsCamera=new PerspectiveCamera(54,16/9,.4,120)
+ private readonly hands=new Group()
+ private readonly heldWeapon=new Group()
+ private readonly supportHand=new Group()
  private currentWeapon?:Weapon
  private revision=-1
  private previousMode=''
@@ -69,16 +74,16 @@ export class ExperimentalRenderer {
 
  constructor(private readonly source:Combat,private readonly host:HTMLElement,private readonly fallback:()=>void,pause:()=>void){
   this.renderer=new WebGLRenderer({antialias:false,powerPreference:'high-performance',alpha:false})
-  this.controls=new ThirdPersonInput(host,()=>source.mode!=='cover'&&!source.bridge.paused,pause,()=>source.bridge.switchWeapon())
+  this.controls=new FirstPersonInput(host,()=>source.mode!=='cover'&&!source.bridge.paused,pause,()=>source.bridge.switchWeapon())
   this.scene.fog=new Fog(0x14121d,170,540)
-  this.display.className='third-person-hud'
-  this.aimDot.className='third-person-crosshair'
-  this.dodgeMeter.className='third-person-dodge'
+  this.display.className='first-person-hud'
+  this.aimDot.className='first-person-crosshair'
+  this.dodgeMeter.className='first-person-dodge'
   this.dodgeMeter.max=1
   this.dodgeMeter.setAttribute('aria-label','Dodge ready')
-  this.pointerPrompt.className='third-person-capture'
+  this.pointerPrompt.className='first-person-capture'
   this.pointerPrompt.textContent='Click to capture mouse'
-  this.doorPrompt.className='third-person-door'
+  this.doorPrompt.className='first-person-door'
   this.display.append(this.aimDot,this.dodgeMeter,this.pointerPrompt,this.doorPrompt)
   this.renderer.setPixelRatio(Math.min(1.5,window.devicePixelRatio||1))
   this.renderer.setSize(960,540,false)
@@ -92,8 +97,15 @@ export class ExperimentalRenderer {
   const key=new DirectionalLight(0xffd4a4,2.15)
   key.position.set(-180,300,70)
   this.scene.add(key)
-  this.knight=this.model('knight',0)
-  this.actors.add(this.knight.root)
+  this.renderer.info.autoReset=false
+  this.hands.add(this.heldWeapon,this.supportHand)
+  this.block(this.hands,0x66768d,1,-5,0,5,9,4).rotation.x=-.58
+  this.block(this.hands,0xabb9cb,0,-1,0,4,4,4)
+  this.block(this.supportHand,0x66768d,-1,-4,-1,4,9,4).rotation.x=-.7
+  this.block(this.supportHand,0xabb9cb,0,0,0,3.7,3.7,3.7)
+  this.supportHand.position.set(-5,3,-1)
+  this.handsScene.add(this.hands,new AmbientLight(0xf4e4e5,2.45))
+  this.handsCamera.updateMatrixWorld()
   this.host.append(this.renderer.domElement,this.labels,this.display)
  }
  private readonly onContextLost=(event:Event)=>{
@@ -105,30 +117,31 @@ export class ExperimentalRenderer {
  movement(x:number,y:number){return this.controls.movement(x,y)}
  aim(){
   const {player,foes}=this.source
-  this.chase.setDirection(this.controls.yaw,this.controls.pitch)
-  const forward=this.chase.forward
-  const ray=this.aimRay.set(this.camera.position,forward)
-  const cameraToPlayer=(player.x-ray.origin.x)*forward.x+(player.y-ray.origin.z)*forward.z
-  let nearest=ray.intersectPlane(ground,this.aimHit)&&this.aimHit.distanceTo(ray.origin)>cameraToPlayer+8
-   ?Math.min(430,this.aimHit.distanceTo(ray.origin)):430
-  for(const box of this.chase.blockers){
-   if(ray.intersectBox(box,this.aimHit)){
-    const distance=this.aimHit.distanceTo(ray.origin)
-    if(distance>cameraToPlayer+8)nearest=Math.min(nearest,distance)
-   }
+  this.eye.setDirection(this.controls.yaw,this.controls.pitch)
+  const forward=this.eye.forward
+  const ray=this.aimRay.set(this.aimTarget.set(player.x,this.camera.position.y,player.y),forward)
+  let nearest=ray.intersectPlane(ground,this.aimHit)?Math.min(430,this.aimHit.distanceTo(ray.origin)):430
+  for(const box of this.eye.blockers){
+   if(!box.containsPoint(ray.origin)&&ray.intersectBox(box,this.aimHit))
+    nearest=Math.min(nearest,this.aimHit.distanceTo(ray.origin))
   }
   for(const foe of foes){
-   if(foe.hp<=0||(foe.x-player.x)*forward.x+(foe.y-player.y)*forward.z<=5)continue
+   if(foe.hp<=0)continue
    this.targetBounds.min.set(foe.x-foe.radius*.75,0,foe.y-foe.radius*.75)
    this.targetBounds.max.set(foe.x+foe.radius*.75,22*foe.radius/8,foe.y+foe.radius*.75)
    if(ray.intersectBox(this.targetBounds,this.aimHit))nearest=Math.min(nearest,this.aimHit.distanceTo(ray.origin))
   }
-  ray.at(nearest,this.aimTarget)
-  const dx=this.aimTarget.x-player.x,dz=this.aimTarget.z-player.y
-  return {angle:Math.atan2(dz,dx),pitch:Math.atan2(this.aimTarget.y-13,Math.max(12,Math.hypot(dx,dz)-8))}
+  const yaw=this.controls.yaw
+  const heading=Math.atan2(Math.cos(yaw),Math.sin(yaw))
+  let muzzle={x:player.x+Math.sin(yaw)*7-Math.cos(yaw)*3,y:player.y+Math.cos(yaw)*7+Math.sin(yaw)*3}
+  if(!this.source.arenaSight(player,muzzle)||!this.source.arenaOpen(muzzle,1)||muzzle.x<19||muzzle.x>W-19||muzzle.y<19||muzzle.y>H-19)muzzle={x:player.x,y:player.y}
+  const dx=player.x+forward.x*nearest-muzzle.x,dz=player.y+forward.z*nearest-muzzle.y
+  const angle=nearest<9?heading:Math.atan2(dz,dx)
+  const pitch=Math.atan2(ray.origin.y+forward.y*nearest-13,Math.max(1,Math.hypot(dx,dz)))
+  return {angle:this.source.bridge.slot===0?heading:angle,pitch,heading,muzzle}
  }
  private obstacle(x:number,y:number,z:number,w:number,h:number,d:number){
-  this.chase.blockers.push(new Box3(new Vector3(x-w/2-1.4,y-h/2-1.4,z-d/2-1.4),new Vector3(x+w/2+1.4,y+h/2+1.4,z+d/2+1.4)))
+  this.eye.blockers.push(new Box3(new Vector3(x-w/2-1.4,y-h/2-1.4,z-d/2-1.4),new Vector3(x+w/2+1.4,y+h/2+1.4,z+d/2+1.4)))
  }
  private material(color:number){
   let material=this.materials.get(color)
@@ -183,26 +196,25 @@ export class ExperimentalRenderer {
  }
  private model(type:string,kind:number):Model{
   const root=new Group()
-  const knight=type==='knight'
   const npc=type==='npc'
   const boss=type==='boss'
   const abyss=type==='abyss'
   const ghost=abyss&&kind===2
   const brute=abyss&&kind===3
-  const armor=knight?0xc1c9d7:npc?kind:abyss?0x614388:tones[kind%tones.length]
-  const trim=knight?0x75819d:npc?0x60546c:boss?0xe4ad66:0x5b4d62
+  const armor=npc?kind:abyss?0x614388:tones[kind%tones.length]
+  const trim=npc?0x60546c:boss?0xe4ad66:0x5b4d62
   const face=npc?0xc7a180:0x392e48
   const main=brute?1.32:1
   const body=this.block(root,armor,0,11.8,0,12*main,10,8)
   body.rotation.y=.06
   this.block(root,trim,0,8.6,3.8,12*main,2,1.8)
-  this.block(root,knight?0xe5e7ec:armor,0,18,0,10,8,9)
+  this.block(root,armor,0,18,0,10,8,9)
   this.block(root,face,0,18.5,4.6,8,2.7,1)
   if(!npc){
-   const glow=abyss?0xf0afff:knight?0x303b50:0xffd27e
+   const glow=abyss?0xf0afff:0xffd27e
    for(const x of [-2.2,2.2])this.block(root,glow,x,18.5,5.25,1.25,1.15,.6)
   }
-  if(knight||boss)this.block(root,cloth,0,10,-4.6,11,12,2).rotation.x=-.12
+  if(boss)this.block(root,cloth,0,10,-4.6,11,12,2).rotation.x=-.12
   if(boss)for(const x of [-3.5,0,3.5])this.block(root,0xe4ad66,x,22,0,1.5,x?4:5,2)
   if(ghost)this.mesh(root,this.stone,0x875cba,0,5,0,7,8,6)
   const limbs:Group[]=[]
@@ -224,7 +236,7 @@ export class ExperimentalRenderer {
   const weapon=new Group()
   weapon.position.set(8,10,2.4)
   root.add(weapon)
-  if(!knight&&!npc){
+  if(!npc){
    if(kind===1&&!boss)this.bow(weapon,0x673b72)
    else if(!ghost)this.sword(weapon,boss?0xf2ba65:0xb9a3b5,12)
   }
@@ -244,18 +256,30 @@ export class ExperimentalRenderer {
  private equip(weapon?:Weapon|null){
   if(weapon===this.currentWeapon)return
   this.currentWeapon=weapon??undefined
-  const hand=this.knight.weapon!
+  const hand=this.heldWeapon
   hand.clear()
   if(!weapon)return
   const tone=weapon.effect?elements[weapon.effect]:0xd9e1eb
   if(weapon.slot&&/Bow/i.test(weapon.name))this.bow(hand,0xba805d)
-  else if(/Hammer|Axe/.test(weapon.name)){
+  else if(/Crossbow/.test(weapon.name)){
+   this.block(hand,0x8e6046,0,3,0,3,11,3)
+   this.block(hand,tone,0,6,0,13,2,2)
+   this.block(hand,0xdcc693,0,8,0,11,.55,.7)
+  }else if(/Knives/.test(weapon.name)){
+   this.sword(hand,tone,6)
+   const second=new Group()
+   second.position.x=-6;second.rotation.z=-.15
+   this.sword(second,tone,5);hand.add(second)
+  }else if(/Pike/.test(weapon.name)){
+   this.block(hand,0x8c6c57,0,5,0,1.7,16,1.7)
+   this.mesh(hand,this.stone,tone,0,15,0,2,5,1.2)
+  }else if(/Hammer|Axe/.test(weapon.name)){
    this.block(hand,0x78523e,0,4,0,2,13,2)
    this.block(hand,tone,0,11,0,weapon.name.includes('Hammer')?8:6,4,4)
   }else if(/Wand|Staff/.test(weapon.name)){
    this.block(hand,0x9e725c,0,5,0,2,15,2)
    this.mesh(hand,this.stone,tone,0,13,0,3,3,3)
-  }else this.sword(hand,tone,weapon.name.includes('Greatsword')?19:weapon.name.includes('Pike')?17:10)
+  }else this.sword(hand,tone,weapon.name.includes('Greatsword')?19:weapon.name.includes('Dagger')?5:10)
  }
  private doorway(x:number,z:number,eastWest:boolean,locked:boolean,hidden=false){
   const door=new Group()
@@ -385,22 +409,40 @@ export class ExperimentalRenderer {
    this.block(this.world,wall,side*castleWidth,6,castleHeight/2,10,12,castleHeight)
   }
  }
- private foeStyle(foe:Foe){return foe.boss?'boss':foe.abyss?'abyss':foe.large?'mini':'foe'}
+ private monsterModel(id:MonsterId):Model{
+  const root=new Group()
+  const {body,motion,color}=floorMonsters[id]
+  for(const [x,y,z,w,h,d,tint] of body)this.block(root,tint,x,y,z,w,h,d)
+  const limbs:Group[]=[]
+  const count=motion==='scuttle'?3:motion==='stride'?2:0
+  for(const side of [-1,1])for(let i=0;i<count;i++){
+   const leg=new Group()
+   leg.position.set(side*(i===0?4:5),5,(i-(count-1)/2)*5)
+   const foot=this.block(leg,color,side*(motion==='scuttle'?2:0),-1.7,0,2.6,6,3)
+   if(motion==='scuttle')foot.rotation.z=side*.68
+   root.add(leg);limbs.push(leg)
+  }
+  const weapon=id==='knight'?new Group():undefined
+  if(weapon){
+   weapon.position.set(7,8,5)
+   this.sword(weapon,color,11)
+   root.add(weapon)
+  }
+  return {root,limbs,weapon}
+ }
+ private foeStyle(foe:Foe){return foe.monster??(foe.boss?'boss':foe.abyss?'abyss':foe.large?'mini':'foe')}
  private updateActors(time:number){
   const source=this.source
-  const moving=source.mode==='run'?Math.hypot(source.velocity.x,source.velocity.y)>10:
-   Object.values(source.keys).some(key=>key.isDown)
-  const main=this.knight
-  main.root.position.set(source.player.x,0,source.player.y)
-  this.marker(source.player.x,source.player.y,9,0x211b2a,.52,true)
-  const rolling=source.elapsed<source.rollUntil
-  const swing=Math.max(0,source.lastSwingUntil-source.elapsed)/150
-  main.root.rotation.y=rolling?Math.atan2(source.dx,source.dy):source.mode==='run'?Math.PI/2-source.aimAngle:this.controls.yaw
-  main.root.rotation.x=rolling?Math.PI*2*(1-(source.rollUntil-source.elapsed)/205):0
-  main.root.position.y=rolling?9:0
-  this.equip(source.mode==='run'?source.bridge.loadout[source.bridge.slot]:undefined)
-  main.weapon!.rotation.set(.45,swing?1.25-swing*2.9:0,.35)
-  main.limbs?.forEach((limb,index)=>limb.rotation.x=moving?Math.sin(time/78+index*Math.PI)*.35:0)
+  const moving=Math.hypot(source.velocity.x,source.velocity.y)>20&&!source.bridge.paused
+  const weapon=source.mode==='run'?source.bridge.loadout[source.bridge.slot]:undefined
+  this.equip(weapon)
+  this.hands.visible=!!weapon&&!source.bridge.paused
+  this.supportHand.visible=!!weapon&&/Bow|Crossbow|Knives/i.test(weapon.name)
+  const swing=source.elapsed<source.lastSwingUntil?1-(source.lastSwingUntil-source.elapsed)/150:0
+  const action=Math.sin(swing*Math.PI)
+  const thrust=!!weapon&&/Pike|Dagger/.test(weapon.name)
+  this.hands.position.set(7-(weapon?.slot?1:thrust?2:7)*action,-7+(moving?Math.sin(time/99)*.34:0),-28-(thrust?11:2)*action)
+  this.hands.rotation.set(.55+(weapon?.slot?-.25:thrust?.7:.3)*action,weapon?.slot?.2:-.25,.33-(weapon?.slot?.12:thrust?.15:1.55)*action)
   const present=new Set(source.foes.filter(foe=>foe.hp>0))
   for(const [foe,model] of this.actorsByFoe){
    if(present.has(foe))continue
@@ -415,7 +457,7 @@ export class ExperimentalRenderer {
    let model=this.actorsByFoe.get(foe)
    if(!model){
     const type=this.foeStyle(foe)
-    model=this.enemyPools.get(type+foe.kind)?.pop()??this.model(type,foe.kind)
+    model=this.enemyPools.get(type+foe.kind)?.pop()??(foe.monster?this.monsterModel(foe.monster):this.model(type,foe.kind))
     this.actors.add(model.root)
     this.actorsByFoe.set(foe,model)
    }
@@ -423,7 +465,15 @@ export class ExperimentalRenderer {
    const dx=foe.x-model.root.position.x,dz=foe.y-model.root.position.z
    model.root.position.set(foe.x,foe.abyss&&foe.kind===2&&!foe.boss?3+Math.sin(time/130):0,foe.y)
    model.root.rotation.y=foe.strike>source.elapsed||foe.strikePreview||foe.miniWarning||Math.hypot(dx,dz)<.15?Math.atan2(source.player.x-foe.x,source.player.y-foe.y):Math.atan2(dx,dz)
-   model.root.scale.set(size,size*(foe.strike>source.elapsed?.89:1),size)
+   const motion=foe.monster?floorMonsters[foe.monster].motion:undefined
+   const phase=time/125+foe.kind
+   const pulse=motion==='pulse'?Math.sin(phase)*.07:0
+   if(motion==='hover')model.root.position.y=1.5+Math.sin(phase)*1.4
+   model.root.rotation.z=motion==='slither'?Math.sin(phase)*.16:0
+   if(motion)model.limbs?.forEach((limb,i)=>{
+    limb.rotation.x=Math.hypot(dx,dz)>.05?Math.sin(phase+i*Math.PI)*.45:0
+   })
+   model.root.scale.set(size*(1+pulse),size*(1-pulse)*(foe.strike>source.elapsed?.89:1),size)
    if(model.weapon)model.weapon.rotation.z=foe.strike>source.elapsed?-1:.3
    this.marker(foe.x,foe.y,foe.radius,0x211b2a,.52,true)
    if(foe.elite)this.marker(foe.x,foe.y,foe.radius+2,0xffcd78,.8)
@@ -452,7 +502,7 @@ export class ExperimentalRenderer {
   mesh.material.color.setHex(color)
   mesh.material.opacity=opacity
   mesh.position.set(x,.45,z)
-  mesh.rotation.y=-(angle??0)
+  mesh.rotation.set(0,-(angle??0),0)
   mesh.scale.set(r,straight?.4:1,straight?depth:r)
  }
  private beam(x:number,z:number,angle:number,length:number){
@@ -465,8 +515,22 @@ export class ExperimentalRenderer {
    for(const h of source.hazards){
     if(h.life<=source.elapsed)continue
     const active=source.elapsed>=(h.activeAt??0)
-    this.marker(h.x,h.y,h.r,h.color,active?.38:.18,true)
-    this.marker(h.x,h.y,h.r,active?h.color:0xffa083,.9)
+    const radius=source.hazardRadius(h)
+    if(h.style!=='wave')this.marker(h.x,h.y,radius,h.color,active?.38:.18,true)
+    this.marker(h.x,h.y,radius,active?h.color:0xffa083,.9)
+    if(h.style){
+     const color=h.color
+     for(let i=0;i<8;i++){
+      const angle=i*Math.PI/4
+      const distance=h.style==='wave'?radius:radius*(i%2?.68:.4)
+      const x=h.x+Math.cos(angle)*distance,z=h.y+Math.sin(angle)*distance
+      this.marker(x,z,3,color,h.style==='cloud'?.29:.6,false,true,2)
+      const particle=this.markers[this.markerCount-1].mesh
+      particle.geometry=this.stone
+      particle.position.y=3+(i%3)*2+Math.sin(time/126+i)*1.45
+      particle.scale.set(h.style==='cloud'?6:3,h.style==='cloud'?4:3,3)
+     }
+    }
    }
    for(const f of source.foes){
     if(f.hp<=0)continue
@@ -500,11 +564,11 @@ export class ExperimentalRenderer {
    if(!mesh)continue
    mesh.visible=!!shot
    if(!shot)continue
-   mesh.geometry=shot.crescent?this.torus:this.stone
-   mesh.position.set(shot.x,shot.height??(shot.crescent?9:6),shot.y)
+   mesh.geometry=shot.crescent?this.torus:shot.root?this.cube:this.stone
+   mesh.position.set(shot.x,shot.height??(shot.crescent?9:shot.root?2:6),shot.y)
    mesh.rotation.set(shot.crescent?Math.PI/2:0,-Math.atan2(shot.vy,shot.vx),0)
-   mesh.scale.set(shot.crescent?6:5,shot.crescent?6:2.5,2.6)
-   mesh.material.color.setHex(elements[Object.keys(shot.effects)[0]]??(shot.friendly?0xffd486:0xff759a))
+   mesh.scale.set(shot.crescent?6:shot.root?13:5,shot.crescent?6:2.5,2.6)
+   mesh.material.color.setHex(shot.root?0xa9905c:elements[Object.keys(shot.effects)[0]]??(shot.friendly?0xffd486:0xff759a))
   }
   for(let index=0;index<Math.max(this.drops.length,source.drops.length);index++){
    const pickup=source.mode==='run'?source.drops[index]:undefined
@@ -524,8 +588,10 @@ export class ExperimentalRenderer {
   }
  }
  private placeCamera(time:number,snap:boolean){
-  this.chase.setDirection(this.controls.yaw,this.controls.pitch)
-  this.chase.follow(this.source.player.x,this.source.player.y,Math.min(50,Math.max(0,time-this.lastTime)),snap)
+  this.eye.setDirection(this.controls.yaw,this.controls.pitch)
+  const {player,elapsed,rollUntil}=this.source
+  const dodge=elapsed<rollUntil?1-(rollUntil-elapsed)/205:0
+  this.eye.follow(player.x,player.y,dodge,Math.min(50,Math.max(0,time-this.lastTime)),snap)
   this.lastTime=time
  }
  frame(time:number){
@@ -545,7 +611,7 @@ export class ExperimentalRenderer {
   if(!visible)return
   const changed=visualRevision!==this.revision
   if(changed){
-   this.chase.blockers.length=0
+   this.eye.blockers.length=0
    this.world.clear()
    this.labels.replaceChildren()
    if(mode==='castle')this.castle()
@@ -564,7 +630,14 @@ export class ExperimentalRenderer {
    label.style.left=(this.projected.x*.5+.5)*100+'%'
    label.style.top=(.5-this.projected.y*.5)*100+'%'
   })
+  this.renderer.info.reset()
   this.renderer.render(this.scene,this.camera)
+  if(this.hands.visible){
+   this.renderer.autoClear=false
+   this.renderer.clearDepth()
+   this.renderer.render(this.handsScene,this.handsCamera)
+   this.renderer.autoClear=true
+  }
  }
  dispose(){
   this.renderer.domElement.removeEventListener('webglcontextlost',this.onContextLost)

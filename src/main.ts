@@ -126,7 +126,7 @@ class Game implements CombatBridge {
  private async setGraphics(mode:'2d'|'3d'){
   const request=++this.graphicsRequest
   if(mode==='2d'){
-   this.scene.thirdPerson=undefined
+   this.scene.firstPerson=undefined
    const renderer=this.renderer3d
    this.renderer3d=undefined
    this.graphicsMode='2d'
@@ -142,7 +142,7 @@ class Game implements CombatBridge {
    renderer=new ExperimentalRenderer(this.scene,document.querySelector<HTMLElement>('#game')!,()=>this.graphicsFallback(),()=>this.scene.mode==='castle'?this.castlePause():this.pause())
    renderer.frame(performance.now())
    this.renderer3d=renderer
-   this.scene.thirdPerson=renderer
+   this.scene.firstPerson=renderer
    this.graphicsMode='3d'
    this.saveGraphics()
   }catch{
@@ -168,7 +168,7 @@ class Game implements CombatBridge {
   }
   this.dialog('Graphics','Experimental settings',this.graphicsMessage||(this.renderer3d?'Click the game to capture the mouse. Escape releases it.':''),[
    {title:'Classic 2D',disabled:this.graphicsMode==='2d',action:()=>void choose('2d')},
-   {title:'Experimental 3D',disabled:this.graphicsMode==='3d',action:()=>void choose('3d')},
+   {title:'Experimental First-Person 3D',disabled:this.graphicsMode==='3d',action:()=>void choose('3d')},
    {title:'Back',action:()=>this.castleInteract()},
   ],sensitivity)
   this.menu='experimental'
@@ -493,17 +493,17 @@ class Game implements CombatBridge {
   const display=`<div class="castle-status"><strong>The Last Keep</strong><div>◆ ${this.save.gold} gold · ${this.save.materials} Forge Scrap</div><div>${this.save.victories} victories · ${this.save.abyssVictories} Abyssal victories</div></div><div class="castle-controls">WASD · Walk &nbsp; ESC · Pause</div>${station?`<div class="castle-prompt">Press E · ${station.name==='Dungeon Gate'?'Enter the dungeon':'Talk to '+station.person}</div>`:''}`
   if(display!==this.castleHUD){hud.innerHTML=display;this.castleHUD=display}
  }
- private classicGraphicsChoice(resume:Handler):Choice[]{
+ private classicGraphicsChoice():Choice[]{
   if(this.graphicsMode!=='3d')return []
   return [{title:'Return to Classic 2D',action:async()=>{
    await this.setGraphics('2d')
-   resume()
+   this.castle()
   }}]
  }
  castlePause(){
   this.dialog('The Last Keep','Paused','',[
    {title:'Resume',action:()=>this.castle()},
-   ...this.classicGraphicsChoice(()=>this.castle()),
+   ...this.classicGraphicsChoice(),
    {title:'Settings and controls',action:()=>this.settings(()=>this.castlePause())},
    {title:'Main menu',action:()=>this.main()},
   ])
@@ -633,7 +633,6 @@ class Game implements CombatBridge {
  pause(){
   this.dialog('Run paused','Take a breath','',[
    {title:'Resume',action:()=>this.resume()},
-   ...this.classicGraphicsChoice(()=>this.resume()),
    {title:'Weapons',action:()=>this.weaponInventory()},
    {title:'Relics',action:()=>this.inventory()},
    {title:'Settings and controls',action:()=>this.settings(()=>this.pause())},

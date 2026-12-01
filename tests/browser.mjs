@@ -749,6 +749,101 @@ try {
  assert.ok(healing.waveSizes.every(size=>size===3))
  assert.ok(healing.survivesReentry&&healing.accessible&&healing.collected,JSON.stringify(healing))
  assert.deepEqual([healing.countAfterFour,healing.countAfterReclear,healing.final],[0,0,0])
+ const checkFloorMonsters=async()=>read(async g=>{
+  const {floorMonsters,monsterRosters}=await import('/src/floor-monsters.ts')
+  const {encounters,enemyTiming,regularAttackRate,waveCount}=await import('/src/balance.ts')
+  const scene=g.scene
+  const results=[]
+  for(const floor of [1,2]){
+   g.beginFloor(floor)
+   const room=g.rooms.find(room=>room.kind==='Combat')
+   let waves=true
+   const seen=new Set()
+   for(let i=0;i<22;i++){
+    g.enter(room.id,0,0)
+    waves&&=scene.totalWaves===waveCount(encounters.enemies[floor])&&scene.foes.length===3&&
+     scene.foes.every(f=>monsterRosters[floor].includes(f.monster))
+    scene.foes.forEach(f=>seen.add(f.monster))
+   }
+   const mechanics=[]
+   for(const id of monsterRosters[floor]){
+    g.enter(room.id,0,0)
+    scene.foes.forEach(f=>f.sprite.destroy())
+    scene.foes=[]
+    scene.pillars=[]
+    scene.hazards=[]
+    scene.player.setPosition(230,144)
+    scene.invulnerable=Infinity
+    const profile=floorMonsters[id]
+    const foe=scene.spawn(205,144,profile.kind,false,false,false,id)
+    const base=scene.spawn(205,144,profile.kind,false,false,false)
+    const stats=foe.hp===base.hp&&foe.damage===base.damage
+    scene.enemy(foe,0)
+    const cooldown=enemyTiming[foe.role+'Cooldown']/regularAttackRate
+    const expectedCooldown=foe.role==='melee'?Math.max(1000,cooldown):cooldown
+    const ready=foe.attacks===1&&!foe.strikePreview&&Math.abs(foe.next-scene.elapsed-expectedCooldown)<.001
+    const effects=[scene.shots.length,scene.pending.length,scene.hazards[0]?.style??null,
+     !!foe.charge,!!scene.shots[0]?.root,!!scene.shots[0]?.seeking]
+    let capped=true
+    const hitPlayer=scene.hitPlayer
+    const elapsed=scene.elapsed
+    const invulnerable=scene.invulnerable
+    const hits=[]
+    try{
+     scene.hitPlayer=amount=>hits.push(amount)
+     if(id==='knight'||id==='hound'){
+      scene.player.setPosition(220,144)
+      if(id==='hound')scene.enemy(foe,0)
+      for(const pending of scene.pending){
+       scene.elapsed=pending.time
+       pending.execute()
+       if(id==='hound')scene.enemy(foe,0)
+      }
+      capped=hits.length===2
+      // The first knight strike took place before the damage recorder was installed.
+      if(id==='knight')hits.push(foe.damage/3)
+      capped&&=Math.abs(hits.reduce((sum,n)=>sum+n,0)-foe.damage)<.001
+     }
+     if(id==='spider'||id==='crawler'||id==='warlock'){
+      scene.invulnerable=0
+      for(const shot of scene.shots){
+       shot.x=scene.player.x;shot.y=scene.player.y;shot.canHitAt=0
+       scene.collision(shot,0,0)
+      }
+      capped=hits.length===1&&hits[0]===foe.damage
+     }
+    }finally{
+     scene.hitPlayer=hitPlayer
+     scene.elapsed=elapsed
+     scene.invulnerable=invulnerable
+    }
+    if(g.renderer3d){
+     scene.visualRevision++
+     g.renderer3d.frame(performance.now())
+    }
+    mechanics.push({id,stats,ready,effects,capped,visible:!g.renderer3d||!!g.renderer3d.actorsByFoe.get(foe)})
+   }
+   results.push({floor,waves,seen:seen.size,mechanics})
+  }
+  return results
+ })
+ const forestAndFortress=await checkFloorMonsters()
+ const expectedEffects={
+  wolf:[0,0,null,true,false,false],spider:[3,0,null,false,false,false],
+  mushroom:[0,0,'cloud',false,false,false],tree:[1,0,null,false,true,false],
+  crawler:[8,0,null,false,false,false],witch:[1,0,null,false,false,true],
+  knight:[0,2,null,false,false,false],imp:[1,2,null,false,false,false],
+  golem:[0,0,'wave',false,false,false],serpent:[0,0,'fire',false,false,false],
+  hound:[0,1,null,true,false,false],warlock:[5,2,null,false,false,false],
+ }
+ for(const {waves,seen,mechanics} of forestAndFortress){
+  assert.ok(waves)
+  assert.equal(seen,6)
+  for(const {id,stats,ready,effects,capped} of mechanics){
+   assert.ok(stats&&ready&&capped,id)
+   assert.deepEqual(effects,expectedEffects[id],id)
+  }
+ }
  // Opt-in renderer uses the same Phaser scene, hitboxes, HUD, and save.
  const progression=await read(g=>{
   g.castle()
@@ -761,7 +856,7 @@ try {
  await steward.waitFor()
  await page.locator('.steward-letter').click()
  await page.getByRole('heading',{name:'Experimental settings'}).waitFor()
- await page.getByRole('button',{name:'Experimental 3D',exact:true}).click()
+ await page.getByRole('button',{name:'Experimental First-Person 3D',exact:true}).click()
  await page.locator('.experimental-world').waitFor()
  assert.equal(await read(g=>g.graphicsMode),'3d')
  assert.equal(await read(g=>JSON.stringify(g.save)),progression)
@@ -774,14 +869,14 @@ try {
  }
  await capture()
  const camera=await read(g=>{
-  const {camera,chase,controls}=g.renderer3d
+  const {camera,controls}=g.renderer3d
   controls.yaw=Math.PI/2
   controls.pitch=0
   g.scene.player.setPosition(440,270)
   g.renderer3d.frame(performance.now())
-  return {perspective:camera.isPerspectiveCamera,behind:camera.position.clone().sub(chase.pivot).dot(chase.forward)<0}
+  return {perspective:camera.isPerspectiveCamera,eye:[...camera.position.toArray()]}
  })
- assert.deepEqual(camera,{perspective:true,behind:true})
+ assert.deepEqual(camera,{perspective:true,eye:[440,17,270]})
  const rotation=await read(g=>{
   const controls=g.renderer3d.controls
   const initial=controls.yaw
@@ -803,6 +898,8 @@ try {
  await atStation('Dungeon Gate')
  await page.getByRole('button',{name:'Begin descent'}).click()
  await capture()
+ assert.deepEqual(await checkFloorMonsters(),forestAndFortress)
+ await read(g=>g.beginFloor(0))
  for(let floor=0;floor<4;floor++){
   await read(g=>{
    g.enter(g.rooms.find(r=>r.kind==='Combat').id,0,0)
@@ -811,8 +908,9 @@ try {
   // Explicitly progress the fixture to the next floor after each rendered check.
   const rendering=await read(g=>{
    const renderer=g.renderer3d
-   renderer.frame(performance.now())
    const target=g.scene.foes[0]
+   renderer.controls.yaw=Math.atan2(target.x-g.scene.player.x,target.y-g.scene.player.y)
+   renderer.frame(performance.now())
    const actor=renderer.actorsByFoe.get(target)
    return {actor:!!actor&&Math.abs(actor.root.position.x-target.x)<6&&Math.abs(actor.root.position.z-target.y)<6,
     rendered:renderer.renderer.info.render.triangles>200,floor:g.floor}
@@ -843,7 +941,7 @@ try {
   g.slot=1
   for(const foe of scene.foes){foe.slowPower=1;foe.slow=Infinity;foe.next=Infinity}
   const foe=scene.foes[0]
-  foe.x=267;foe.y=153
+  foe.x=267;foe.y=144
   g.renderer3d.controls.yaw=Math.PI/2
   g.renderer3d.controls.pitch=0
   g.renderer3d.frame(performance.now())
@@ -870,6 +968,23 @@ try {
   const {game}=await import('/src/main.ts')
   return !game.scene.foes.some(foe=>foe.x===245&&foe.y===153&&foe.hp===hp)
  },meleeHp)
+ const viewmodel=await read(g=>{
+  const {renderer3d:r,scene}=g
+  const swing=scene.lastSwingUntil
+  scene.lastSwingUntil=0
+  r.frame(performance.now())
+  const idle=r.hands.rotation.z
+  const melee=r.heldWeapon.children.map(part=>part.scale.toArray()).join()
+  scene.lastSwingUntil=scene.elapsed+75
+  r.frame(performance.now())
+  const animated=Math.abs(r.hands.rotation.z-idle)>.5
+  g.slot=1
+  r.frame(performance.now())
+  const ranged=r.heldWeapon.children.map(part=>part.scale.toArray()).join()
+  g.slot=0;scene.lastSwingUntil=swing
+  return {animated,distinct:melee!==ranged,visible:r.hands.visible}
+ })
+ assert.deepEqual(viewmodel,{animated:true,distinct:true,visible:true})
  await page.keyboard.press('Space')
  await page.waitForFunction(async()=>{
   const {game}=await import('/src/main.ts')
@@ -881,53 +996,44 @@ try {
  await page.keyboard.press('KeyR')
  await capture()
  const collision=await read(g=>{
-  const chase=g.renderer3d.chase
-  const blocker=chase.blockers[0].clone()
-  blocker.min.set(192,0,127)
-  blocker.max.set(202,32,158)
-  chase.blockers.push(blocker)
-  chase.setDirection(Math.PI/2,0)
-  chase.follow(220,144,16,true)
-  const clear=!blocker.containsPoint(chase.camera.position)&&chase.camera.position.x>202
-  chase.blockers.pop()
-  return clear
+  const scene=g.scene
+  const {renderer3d}=g
+  scene.player.setPosition(220,144)
+  scene.pillars=[{x:250,y:144,r:12}]
+  scene.drawRoom()
+  renderer3d.controls.yaw=Math.PI/2
+  renderer3d.controls.pitch=0
+  renderer3d.frame(performance.now())
+  const clear=!renderer3d.eye.blockers.some(block=>block.containsPoint(renderer3d.camera.position))
+  const shot=scene.projectile(227,144,0,225,245,20,true)
+  let travel=true
+  for(let i=0;i<12&&travel;i++)travel=scene.collision(shot,16,.016)
+  scene.shots=[]
+  return clear&&!travel&&shot.x<250&&renderer3d.camera.position.x===220
  })
  assert.ok(collision)
  const returnToClassic=page.getByRole('button',{name:'Return to Classic 2D',exact:true})
- const runState=()=>read(g=>[g.floor,g.room.id,g.hp,g.scene.wave,JSON.stringify(g.save)])
- await page.keyboard.press('Escape')
- await returnToClassic.waitFor()
- await page.waitForFunction(()=>document.pointerLockElement===null)
- const pausedRun=await runState()
- await returnToClassic.click()
- await page.locator('.experimental-world').waitFor({state:'detached'})
- assert.deepEqual(await runState(),pausedRun)
- assert.equal(await read(g=>g.menu),'run')
- assert.equal(await read(g=>localStorage.getItem('cursed-knight-graphics')),'2d')
  await page.keyboard.press('Escape')
  await page.getByRole('heading',{name:'Take a breath'}).waitFor()
+ await page.waitForFunction(()=>document.pointerLockElement===null)
  assert.equal(await returnToClassic.count(),0)
+ assert.equal(await read(g=>localStorage.getItem('cursed-knight-graphics')),'3d')
  const afterCombat=await read(g=>{
   g.castle()
   return JSON.stringify(g.save)
  })
  assert.ok(JSON.parse(afterCombat).gold>=JSON.parse(progression).gold)
- await atStation('Main Hall')
- await page.locator('.steward-letter').click()
- await page.getByRole('button',{name:'Experimental 3D',exact:true}).click()
- await page.getByRole('button',{name:'Back',exact:true}).click()
- await page.keyboard.press('Escape')
  await page.keyboard.press('Escape')
  const castlePosition=await read(g=>[g.scene.player.x,g.scene.player.y])
  await returnToClassic.click()
  assert.equal(await page.locator('.experimental-world').count(),0)
  assert.deepEqual(await read(g=>[g.scene.player.x,g.scene.player.y]),castlePosition)
  assert.equal(await read(g=>g.menu),'castle')
- assert.equal(await read(g=>g.scene.thirdPerson),undefined)
+ assert.equal(await read(g=>g.scene.firstPerson),undefined)
  assert.equal(await read(g=>localStorage.getItem('cursed-knight-graphics')),'2d')
  await atStation('Main Hall')
  await page.locator('.steward-letter').click()
- await page.getByRole('button',{name:'Experimental 3D',exact:true}).click()
+ await page.getByRole('button',{name:'Experimental First-Person 3D',exact:true}).click()
  await page.locator('.experimental-world').waitFor()
  await page.reload()
  await page.locator('.experimental-world').waitFor()

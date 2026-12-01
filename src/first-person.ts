@@ -1,9 +1,9 @@
-import { Box3, PerspectiveCamera, Ray, Vector3 } from 'three'
+import { Box3, PerspectiveCamera, Vector3 } from 'three'
 
 const sensitivityKey='cursed-knight-look-sensitivity'
-export class ThirdPersonInput {
+export class FirstPersonInput {
  yaw=Math.PI
- pitch=-.17
+ pitch=-.08
  sensitivity=1
  private held=false
  private pressed=false
@@ -50,7 +50,7 @@ export class ThirdPersonInput {
  private look=(event:MouseEvent)=>{
   if(!this.locked||!this.canPlay())return
   this.yaw=(this.yaw-event.movementX*.003*this.sensitivity)%(Math.PI*2)
-  this.pitch=Math.max(-.92,Math.min(.58,this.pitch-event.movementY*.003*this.sensitivity))
+  this.pitch=Math.max(-1.42,Math.min(1.42,this.pitch-event.movementY*.003*this.sensitivity))
  }
  private changed=()=>{
   if(this.wasLocked&&!this.locked&&!this.releasing&&this.canPlay())this.pause()
@@ -79,39 +79,19 @@ export class ThirdPersonInput {
  }
 }
 
-export class ChaseCamera {
- readonly camera=new PerspectiveCamera(57,16/9,.8,960)
+export class EyeCamera {
+ readonly camera=new PerspectiveCamera(62,16/9,.5,960)
  readonly forward=new Vector3()
- readonly pivot=new Vector3()
  readonly blockers:Box3[]=[]
- private readonly desired=new Vector3()
- private readonly ray=new Ray()
- private readonly hit=new Vector3()
- private readonly direction=new Vector3()
- private distance=74
+ private readonly target=new Vector3()
  setDirection(yaw:number,pitch:number){
   this.forward.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),Math.cos(yaw)*Math.cos(pitch))
  }
- follow(x:number,z:number,dt:number,snap:boolean){
-  this.desired.set(x,19,z)
-  if(snap||this.pivot.distanceToSquared(this.desired)>900)this.pivot.copy(this.desired)
-  else this.pivot.lerp(this.desired,1-Math.exp(-dt/48))
-  const yawLength=Math.hypot(this.forward.x,this.forward.z)
-  this.direction.copy(this.forward).multiplyScalar(-74)
-  this.direction.x-=9*this.forward.z/yawLength
-  this.direction.z+=9*this.forward.x/yawLength
-  let available=this.direction.length()
-  this.direction.normalize()
-  this.ray.set(this.pivot,this.direction)
-  if(this.direction.y<0)available=Math.min(available,(this.pivot.y-3)/-this.direction.y)
-  for(const block of this.blockers){
-   if(block.containsPoint(this.pivot))continue
-   if(this.ray.intersectBox(block,this.hit))available=Math.min(available,Math.max(1,this.hit.distanceTo(this.pivot)-2))
-  }
-  this.distance=snap||available<this.distance?available:this.distance+(available-this.distance)*(1-Math.exp(-dt/100))
-  this.camera.position.copy(this.pivot).addScaledVector(this.direction,this.distance)
-  this.desired.copy(this.camera.position).add(this.forward)
-  this.camera.lookAt(this.desired)
+ follow(x:number,z:number,dodge:number,dt:number,snap:boolean){
+  const eye=this.camera.position
+  const height=17-1.4*Math.sin(Math.PI*dodge)
+  eye.set(x,snap?height:eye.y+(height-eye.y)*(1-Math.exp(-dt/45)),z)
+  this.camera.lookAt(this.target.copy(eye).add(this.forward))
   this.camera.updateMatrixWorld()
  }
 }
