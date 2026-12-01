@@ -493,9 +493,17 @@ class Game implements CombatBridge {
   const display=`<div class="castle-status"><strong>The Last Keep</strong><div>◆ ${this.save.gold} gold · ${this.save.materials} Forge Scrap</div><div>${this.save.victories} victories · ${this.save.abyssVictories} Abyssal victories</div></div><div class="castle-controls">WASD · Walk &nbsp; ESC · Pause</div>${station?`<div class="castle-prompt">Press E · ${station.name==='Dungeon Gate'?'Enter the dungeon':'Talk to '+station.person}</div>`:''}`
   if(display!==this.castleHUD){hud.innerHTML=display;this.castleHUD=display}
  }
+ private classicGraphicsChoice(resume:Handler):Choice[]{
+  if(this.graphicsMode!=='3d')return []
+  return [{title:'Return to Classic 2D',action:async()=>{
+   await this.setGraphics('2d')
+   resume()
+  }}]
+ }
  castlePause(){
   this.dialog('The Last Keep','Paused','',[
    {title:'Resume',action:()=>this.castle()},
+   ...this.classicGraphicsChoice(()=>this.castle()),
    {title:'Settings and controls',action:()=>this.settings(()=>this.castlePause())},
    {title:'Main menu',action:()=>this.main()},
   ])
@@ -623,7 +631,14 @@ class Game implements CombatBridge {
   ])
  }
  pause(){
-  this.dialog('Run paused','Take a breath','',[{title:'Resume',action:()=>this.resume()},{title:'Weapons',action:()=>this.weaponInventory()},{title:'Relics',action:()=>this.inventory()},{title:'Settings and controls',action:()=>this.settings(()=>this.pause())},{title:'End run',action:()=>this.dialog('End run','Return to the keep?','Run relics and temporary buffs will reset.',[{title:'End run',action:()=>this.finish(false)},{title:'Keep playing',action:()=>this.pause()}])}])
+  this.dialog('Run paused','Take a breath','',[
+   {title:'Resume',action:()=>this.resume()},
+   ...this.classicGraphicsChoice(()=>this.resume()),
+   {title:'Weapons',action:()=>this.weaponInventory()},
+   {title:'Relics',action:()=>this.inventory()},
+   {title:'Settings and controls',action:()=>this.settings(()=>this.pause())},
+   {title:'End run',action:()=>this.dialog('End run','Return to the keep?','Run relics and temporary buffs will reset.',[{title:'End run',action:()=>this.finish(false)},{title:'Keep playing',action:()=>this.pause()}])},
+  ])
  }
  resume(){
   this.paused=false;this.mandatory=false;this.menu='run';hud.hidden=false
