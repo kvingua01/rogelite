@@ -12,7 +12,6 @@ import './style.css'
 
 const hud=document.querySelector<HTMLElement>('#hud')!
 const overlay=document.querySelector<HTMLElement>('#overlay')!
-const experimentalAvailable=import.meta.env.DEV||import.meta.env.VITE_EXPERIMENTAL_3D==='1'
 const graphicsKey='cursed-knight-graphics'
 const saveKey='cursed-knight-v1'
 const selectWeapon=(name:string)=>weapons.find(w=>w.name===name)!
@@ -69,7 +68,7 @@ class Game implements CombatBridge {
   this.hasSavedGame=raw!==null
   this.scene.bridge=this
   const engine=new Phaser.Game({type:Phaser.AUTO,parent:'game',width:W,height:H,pixelArt:true,roundPixels:true,backgroundColor:'#201722',scene:[this.scene],input:{keyboard:{capture:[32]}}})
-  if(experimentalAvailable)engine.events.on(Phaser.Core.Events.POST_RENDER,()=>{
+  engine.events.on(Phaser.Core.Events.POST_RENDER,()=>{
    if(!this.renderer3d)return
    try{this.renderer3d.frame(performance.now())}catch{this.graphicsFallback()}
   })
@@ -107,7 +106,7 @@ class Game implements CombatBridge {
  }
  ready(){
   if(this.hasSavedGame)this.castle()
-  if(experimentalAvailable)try{
+  try{
    if(localStorage.getItem(graphicsKey)==='3d')void this.setGraphics('3d')
   }catch{/* Keep the default when browser storage is unavailable. */}
  }
@@ -130,7 +129,7 @@ class Game implements CombatBridge {
    this.saveGraphics()
    return
   }
-  if(!experimentalAvailable||this.renderer3d)return
+  if(this.renderer3d)return
   let renderer:ExperimentalRenderer|undefined
   try{
    const {ExperimentalRenderer}=await import('./render3d')
@@ -147,7 +146,7 @@ class Game implements CombatBridge {
   }
  }
  private experimentalMenu(){
-  if(!experimentalAvailable||this.scene.mode!=='castle'||this.scene.castleStation()?.name!=='Main Hall')return
+  if(this.scene.mode!=='castle'||this.scene.castleStation()?.name!=='Main Hall')return
   const choose=async(mode:'2d'|'3d')=>{
    this.graphicsMessage=''
    await this.setGraphics(mode)
@@ -489,16 +488,14 @@ class Game implements CombatBridge {
    case 'Blacksmith': this.craft();break
    case 'Main Hall': {
     this.dialog(station.name,station.person,station.line,[{title:'Back to castle',action:()=>this.castle()}])
-    if(experimentalAvailable){
-     const title=overlay.querySelector('h2')!
-     const letter=station.person.lastIndexOf('e')
-     const trigger=document.createElement('button')
-     trigger.type='button'
-     trigger.className='steward-letter'
-     trigger.textContent=station.person[letter]
-     trigger.onclick=()=>this.experimentalMenu()
-     title.replaceChildren(station.person.slice(0,letter),trigger,station.person.slice(letter+1))
-    }
+    const title=overlay.querySelector('h2')!
+    const letter=station.person.lastIndexOf('e')
+    const trigger=document.createElement('button')
+    trigger.type='button'
+    trigger.className='steward-letter'
+    trigger.textContent=station.person[letter]
+    trigger.onclick=()=>this.experimentalMenu()
+    title.replaceChildren(station.person.slice(0,letter),trigger,station.person.slice(letter+1))
     break
    }
    case 'Dungeon Gate': this.challengeMenu(station.line);break
