@@ -21,7 +21,7 @@ const relicElements:Record<Effect,string>={fire:'Cinder Heart',poison:'Bog Idol'
 type Effects = Partial<Record<Effect,number>>
 type Point = {x:number;y:number}
 type Volley = {limit:number; spent:Map<Foe,number>; affected:Set<Foe>}
-type Shot = Point & {vx:number;vy:number;life:number;canHitAt:number;damage:number;friendly:boolean;effects:Effects;pierce:number;bounce:number;home:number;hit:Set<Foe>;volley?:Volley;crescent?:boolean}
+type Shot = Point & {vx:number;vy:number;life:number;canHitAt:number;height?:number;vy3d?:number;damage:number;friendly:boolean;effects:Effects;pierce:number;bounce:number;home:number;hit:Set<Foe>;volley?:Volley;crescent?:boolean}
 type Foe = Point & {sprite:Phaser.GameObjects.Image; hp:number;max:number;kind:number;elite:boolean;effect?:Effect;large:boolean;boss:boolean;next:number;meleeInRangeSince?:number;angle:number;slow:number;slowPower:number;burn:number;dot:number;phase:number;role:'melee'|'ranged'|'special';flank:number;strike:number;strikePreview?:{angle?:number;range:number};attacks:number;echo:{time:number;angle:number;count:number;speed:number}|null;radius:number;damage:number;mini?:Profile;miniWarning?:{attack:Attack|'phase';aim:Point;angle:number;at:number};resistUntil:number;guardUntil:number;pursuit:number;abyss?:AbyssProfile;summoned?:boolean}
 type Hazard = Point & {r:number;life:number;activeAt?:number;damage:number;color:number;environmental?:true}
 type Flash = Point & {life:number;max:number;color:number;angle?:number;r:number}
@@ -43,7 +43,8 @@ export class Combat extends Phaser.Scene {
  visualRevision=0
  aimAngle=0
  lastSwingUntil=0
- projectPointer?: (x:number,y:number)=>Point
+ thirdPerson?:{movement(x:number,y:number):Point; aim():{angle:number;pitch:number}; readonly attacking:boolean}
+ private shotPitch?:number
  castleLabels:Phaser.GameObjects.Text[]=[]
  castleWalls:ReturnType<typeof castleSolids>=[]
  foes:Foe[]=[]
@@ -58,6 +59,7 @@ export class Combat extends Phaser.Scene {
  elapsed=0
  nextAttack=0
  nextRoll=0
+ rollCooldown=1050
  rollUntil=0
  invulnerable=0
  dx=1
@@ -79,7 +81,7 @@ export class Combat extends Phaser.Scene {
   this.input.on('pointerdown',(pointer:Phaser.Input.Pointer)=>{
    if(pointer.leftButtonDown()&&this.mode==='run'&&!this.bridge.paused)this.attackQueued=true
   })
-  this.input.on('wheel',()=>{if(this.mode==='run'&&!this.bridge.paused)this.bridge.switchWeapon()})
+  this.input.on('wheel',()=>{if(!this.thirdPerson&&this.mode==='run'&&!this.bridge.paused)this.bridge.switchWeapon()})
   this.showCover()
   this.bridge.ready()
  }
@@ -116,7 +118,8 @@ export class Combat extends Phaser.Scene {
  walkCastle(delta:number){
   const {D,A,S,W}=this.keys
   const p=this.player
-  const dx=Number(D.isDown)-Number(A.isDown),dy=Number(S.isDown)-Number(W.isDown)
+  const horizontal=Number(D.isDown)-Number(A.isDown),vertical=Number(S.isDown)-Number(W.isDown)
+  const {x:dx,y:dy}=this.thirdPerson?.movement(horizontal,vertical)??{x:horizontal,y:vertical}
   const magnitude=Math.hypot(dx,dy)
   if(magnitude){
    const pace=132*delta/magnitude
@@ -301,6 +304,16 @@ export class Combat extends Phaser.Scene {
  projectile(x:number,y:number,angle:number,speed:number,range:number,damage:number,friendly:boolean,effects:Effects={},pierce=0,bounce=0,home=0,volley?:Volley) {
   if(this.shots.length>=220)return
   const shot:Shot={x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,life:range/speed*1000,canHitAt:this.elapsed+(!friendly&&Math.hypot(x-this.player.x,y-this.player.y)<52?300:0),damage,friendly,effects,pierce,bounce,home,hit:new Set(),volley}
+  if(friendly&&this.thirdPerson&&this.shotPitch!==undefined&&this.bridge.slot===1){
+   const offset={x:x+Math.cos(angle)*8,y:y+Math.sin(angle)*8}
+   if(offset.x>=19&&offset.x<=W-19&&offset.y>=19&&offset.y<=H-19&&this.arenaSight({x,y},offset)){
+    shot.x=offset.x;shot.y=offset.y
+   }
+   const horizontal=Math.cos(this.shotPitch)
+   shot.vx*=horizontal;shot.vy*=horizontal
+   shot.height=13
+   shot.vy3d=Math.sin(this.shotPitch)*speed
+  }
   this.shots.push(shot)
   return shot
  }
@@ -360,11 +373,13 @@ export class Combat extends Phaser.Scene {
  }
  move(delta:number) {
   const b=this.bridge,k=this.keys,p=this.player
-  const x=Number(k.D.isDown)-Number(k.A.isDown),y=Number(k.S.isDown)-Number(k.W.isDown)
+  const horizontal=Number(k.D.isDown)-Number(k.A.isDown),vertical=Number(k.S.isDown)-Number(k.W.isDown)
+  const {x,y}=this.thirdPerson?.movement(horizontal,vertical)??{x:horizontal,y:vertical}
   const before={x:p.x,y:p.y}
   const pointer=this.input.activePointer
-  const target=this.projectPointer?.(pointer.x,pointer.y)??{x:pointer.worldX,y:pointer.worldY}
-  const aim=Math.atan2(target.y-p.y,target.x-p.x)
+  const look=this.thirdPerson?.aim()
+  const aim=look?.angle??Math.atan2(pointer.worldY-p.y,pointer.worldX-p.x)
+  this.shotPitch=look?.pitch
   this.aimAngle=aim
   p.setFlipX(Math.cos(aim)<0)
   if(this.rollQueued&&this.elapsed>=this.nextRoll) {
@@ -372,7 +387,8 @@ export class Combat extends Phaser.Scene {
    this.dx=Math.cos(a);this.dy=Math.sin(a)
    this.rollUntil=this.elapsed+205
    this.invulnerable=Math.max(this.invulnerable,this.rollUntil)
-   this.nextRoll=this.elapsed+(b.consumeDodgeDraught()?205:1050)*(1-b.level('Quick Roll')*.1)*(b.curse('Broken Shield')?2:1)
+   this.rollCooldown=(b.consumeDodgeDraught()?205:1050)*(1-b.level('Quick Roll')*.1)*(b.curse('Broken Shield')?2:1)
+   this.nextRoll=this.elapsed+this.rollCooldown
    b.sound(95)
   }
   this.rollQueued=false
@@ -394,10 +410,19 @@ export class Combat extends Phaser.Scene {
   this.velocity={x:(p.x-before.x)/delta,y:(p.y-before.y)/delta}
   p.setAlpha(this.elapsed<this.invulnerable?.65:1)
   p.setScale(1,this.elapsed<this.rollUntil?.8:x||y?1+Math.sin(this.elapsed/52)*.045:1)
-  if((this.attackQueued||this.input.activePointer.leftButtonDown())&&this.elapsed>=this.nextAttack&&this.elapsed>=this.rollUntil) this.attack(aim)
+  if((this.thirdPerson?this.thirdPerson.attacking:this.attackQueued||this.input.activePointer.leftButtonDown())&&this.elapsed>=this.nextAttack&&this.elapsed>=this.rollUntil) this.attack(aim)
   this.attackQueued=false
   for(const index of this.relicQueued)this.activate(index)
   this.relicQueued.clear()
+ }
+ nearbyDoor(){
+  if(this.mode!=='run'||this.locked)return
+  const {room,rooms}=this.bridge
+  for(const id of room.neighbors){
+   const next=rooms[id]
+   const dx=next.x-room.x,dy=next.y-room.y
+   if(Math.hypot(this.player.x-(W/2+dx*(W/2-13)),this.player.y-(H/2+dy*(H/2-13)))<37)return {id,dx,dy}
+  }
  }
  arenaOpen(point:Point,radius:number){
   return this.pillars.every(p=>Math.hypot(point.x-p.x,point.y-p.y)>=p.r+radius)
@@ -830,6 +855,7 @@ export class Combat extends Phaser.Scene {
  }
  collision(shot:Shot,dt:number,delta:number) {
   const p=this.player
+  const previous={x:shot.x,y:shot.y}
   if(shot.home) {
    const target=this.foes.find(f=>f.hp>0&&!shot.hit.has(f)&&Phaser.Math.Distance.Between(f.x,f.y,shot.x,shot.y)<82*shot.home)
    if(target) {
@@ -839,6 +865,10 @@ export class Combat extends Phaser.Scene {
    }
   }
   shot.x+=shot.vx*delta;shot.y+=shot.vy*delta;shot.life-=dt
+  if(shot.height!==undefined){
+   shot.height+=(shot.vy3d??0)*delta
+   if(shot.height<0||shot.height>85||!this.arenaSight(previous,shot))return false
+  }
   if(shot.x<19||shot.x>W-19||shot.y<19||shot.y>H-19) {
    if(shot.bounce<=0) return false
    if(shot.x<19||shot.x>W-19) shot.vx*=-1
@@ -847,7 +877,7 @@ export class Combat extends Phaser.Scene {
   }
   if(!this.arenaOpen(shot,2))return false
   if(shot.friendly) {
-   for(const foe of this.foes) if(foe.hp>0&&!shot.hit.has(foe)&&Phaser.Math.Distance.Between(foe.x,foe.y,shot.x,shot.y)<foe.radius+2) {
+   for(const foe of this.foes) if(foe.hp>0&&!shot.hit.has(foe)&&(shot.height===undefined||shot.height<=(22*foe.radius/8))&&Phaser.Math.Distance.Between(foe.x,foe.y,shot.x,shot.y)<foe.radius+2) {
     shot.hit.add(foe)
     const spent=shot.volley?.spent.get(foe)??0
     const damage=shot.volley?Math.min(shot.damage,Math.max(0,shot.volley.limit-spent)):shot.damage

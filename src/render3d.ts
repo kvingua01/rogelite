@@ -1,19 +1,18 @@
 import {
- AmbientLight, BoxGeometry, CanvasTexture, CircleGeometry, CylinderGeometry,
- DirectionalLight, DoubleSide, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial,
- MeshLambertMaterial, NearestFilter, NearestMipmapNearestFilter, OrthographicCamera,
- Plane, PlaneGeometry, Raycaster, RepeatWrapping, RingGeometry, Scene, SRGBColorSpace,
- TorusGeometry, Vector2, Vector3, WebGLRenderer, type BufferGeometry, type Material,
+ AmbientLight, Box3, BoxGeometry, CanvasTexture, CircleGeometry, CylinderGeometry,
+ DirectionalLight, DoubleSide, Fog, Group, IcosahedronGeometry, Mesh, MeshBasicMaterial,
+ MeshLambertMaterial, NearestFilter, NearestMipmapNearestFilter,
+ Plane, PlaneGeometry, Ray, RepeatWrapping, RingGeometry, Scene, SRGBColorSpace,
+ TorusGeometry, Vector3, WebGLRenderer, type BufferGeometry, type Material,
 } from 'three'
 import { H, tones, W } from './art'
 import { castleHeight, castleWidth, stationPoint, stations } from './castle'
 import type { Combat } from './combat'
 import { floors } from './dungeon'
 import type { Weapon } from './data'
+import { ChaseCamera, ThirdPersonInput } from './third-person'
 
 const elements:Record<string,number>={fire:0xff9167,poison:0x9bda85,frost:0x9bddff,lightning:0xffdc77,shadow:0xd29bf5}
-const width=W+48
-const height=width*H/W
 const wall=0x79717f
 const cloth=0x913945
 const tileColors=[0x847281,0x607861,0x986451,0x604483]
@@ -26,7 +25,9 @@ type Foe=Property<Combat['foes']>
 // Gameplay x/y maps directly to world x/z. All gameplay and collision stay in Phaser.
 export class ExperimentalRenderer {
  readonly scene=new Scene()
- readonly camera=new OrthographicCamera(-width/2,width/2,height/2,-height/2,1,1800)
+ readonly chase=new ChaseCamera()
+ readonly camera=this.chase.camera
+ readonly controls:ThirdPersonInput
  readonly renderer:WebGLRenderer
  private readonly world=new Group()
  private readonly actors=new Group()
@@ -42,10 +43,15 @@ export class ExperimentalRenderer {
  private readonly arc=new RingGeometry(.91,1,22,1,-.82,1.64).rotateX(Math.PI/2)
  private readonly floorPlane=new PlaneGeometry(1,1).rotateX(-Math.PI/2)
  private readonly torus=new TorusGeometry(1,.12,5,14)
- private readonly cameraCenter=new Vector3()
- private readonly cameraGoal=new Vector3()
- private readonly ray=new Raycaster()
- private readonly ndc=new Vector2()
+ private readonly aimRay=new Ray()
+ private readonly aimHit=new Vector3()
+ private readonly aimTarget=new Vector3()
+ private readonly targetBounds=new Box3()
+ private readonly display=document.createElement('div')
+ private readonly aimDot=document.createElement('span')
+ private readonly dodgeMeter=document.createElement('progress')
+ private readonly pointerPrompt=document.createElement('span')
+ private readonly doorPrompt=document.createElement('span')
  private readonly projected=new Vector3()
  private readonly actorsByFoe=new Map<Foe,Model>()
  private readonly enemyPools=new Map<string,Model[]>()
@@ -61,8 +67,19 @@ export class ExperimentalRenderer {
  private markerCount=0
  private failed=false
 
- constructor(private readonly source:Combat,private readonly host:HTMLElement,private readonly fallback:()=>void){
+ constructor(private readonly source:Combat,private readonly host:HTMLElement,private readonly fallback:()=>void,pause:()=>void){
   this.renderer=new WebGLRenderer({antialias:false,powerPreference:'high-performance',alpha:false})
+  this.controls=new ThirdPersonInput(host,()=>source.mode!=='cover'&&!source.bridge.paused,pause,()=>source.bridge.switchWeapon())
+  this.scene.fog=new Fog(0x14121d,170,540)
+  this.display.className='third-person-hud'
+  this.aimDot.className='third-person-crosshair'
+  this.dodgeMeter.className='third-person-dodge'
+  this.dodgeMeter.max=1
+  this.dodgeMeter.setAttribute('aria-label','Dodge ready')
+  this.pointerPrompt.className='third-person-capture'
+  this.pointerPrompt.textContent='Click to capture mouse'
+  this.doorPrompt.className='third-person-door'
+  this.display.append(this.aimDot,this.dodgeMeter,this.pointerPrompt,this.doorPrompt)
   this.renderer.setPixelRatio(Math.min(1.5,window.devicePixelRatio||1))
   this.renderer.setSize(960,540,false)
   this.renderer.setClearColor(0x14121d)
@@ -77,12 +94,41 @@ export class ExperimentalRenderer {
   this.scene.add(key)
   this.knight=this.model('knight',0)
   this.actors.add(this.knight.root)
-  this.host.append(this.renderer.domElement,this.labels)
+  this.host.append(this.renderer.domElement,this.labels,this.display)
  }
  private readonly onContextLost=(event:Event)=>{
   event.preventDefault()
   this.failed=true
   this.fallback()
+ }
+ get attacking(){return this.controls.attacking}
+ movement(x:number,y:number){return this.controls.movement(x,y)}
+ aim(){
+  const {player,foes}=this.source
+  this.chase.setDirection(this.controls.yaw,this.controls.pitch)
+  const forward=this.chase.forward
+  const ray=this.aimRay.set(this.camera.position,forward)
+  const cameraToPlayer=(player.x-ray.origin.x)*forward.x+(player.y-ray.origin.z)*forward.z
+  let nearest=ray.intersectPlane(ground,this.aimHit)&&this.aimHit.distanceTo(ray.origin)>cameraToPlayer+8
+   ?Math.min(430,this.aimHit.distanceTo(ray.origin)):430
+  for(const box of this.chase.blockers){
+   if(ray.intersectBox(box,this.aimHit)){
+    const distance=this.aimHit.distanceTo(ray.origin)
+    if(distance>cameraToPlayer+8)nearest=Math.min(nearest,distance)
+   }
+  }
+  for(const foe of foes){
+   if(foe.hp<=0||(foe.x-player.x)*forward.x+(foe.y-player.y)*forward.z<=5)continue
+   this.targetBounds.min.set(foe.x-foe.radius*.75,0,foe.y-foe.radius*.75)
+   this.targetBounds.max.set(foe.x+foe.radius*.75,22*foe.radius/8,foe.y+foe.radius*.75)
+   if(ray.intersectBox(this.targetBounds,this.aimHit))nearest=Math.min(nearest,this.aimHit.distanceTo(ray.origin))
+  }
+  ray.at(nearest,this.aimTarget)
+  const dx=this.aimTarget.x-player.x,dz=this.aimTarget.z-player.y
+  return {angle:Math.atan2(dz,dx),pitch:Math.atan2(this.aimTarget.y-13,Math.max(12,Math.hypot(dx,dz)-8))}
+ }
+ private obstacle(x:number,y:number,z:number,w:number,h:number,d:number){
+  this.chase.blockers.push(new Box3(new Vector3(x-w/2-1.4,y-h/2-1.4,z-d/2-1.4),new Vector3(x+w/2+1.4,y+h/2+1.4,z+d/2+1.4)))
  }
  private material(color:number){
   let material=this.materials.get(color)
@@ -97,6 +143,7 @@ export class ExperimentalRenderer {
   return mesh
  }
  private block(parent:Group,color:number,x:number,y:number,z:number,w:number,h:number,d:number){
+  if(parent===this.world&&color===wall)this.obstacle(x,y,z,w,h,d)
   return this.mesh(parent,this.cube,color,x,y,z,w,h,d)
  }
  private floor(x:number,z:number,w:number,d:number,color:number,tile:number,elevation=-.15){
@@ -216,10 +263,10 @@ export class ExperimentalRenderer {
   door.rotation.y=eastWest?Math.PI/2:0
   this.world.add(door)
   for(const side of [-1,1]){
-   this.block(door,wall,side*13,7,0,5,14,7)
-   this.block(door,0xada0a5,side*13,14,0,7,3,9)
+   this.block(door,wall,side*13,12,0,5,24,7)
+   this.block(door,0xada0a5,side*13,24,0,7,3,9)
   }
-  this.block(door,wall,0,15,0,29,4,7)
+  this.block(door,wall,0,27,0,29,4,7)
   if(hidden||locked){
    this.block(door,hidden?wall:0x5d3344,0,6,0,23,12,4)
    if(!hidden)this.block(door,0xd48572,0,6,2.5,5,4,1)
@@ -247,22 +294,34 @@ export class ExperimentalRenderer {
    const other=rooms[id]
    const dx=other.x-room.x,dy=other.y-room.y
    sides.add(dx+','+dy)
-   this.doorway(W/2+dx*(W/2-10),H/2+dy*(H/2-10),!!dx,this.source.locked,other.kind==='Secret'&&!other.seen)
+   const x=W/2+dx*(W/2-10),z=H/2+dy*(H/2-10)
+   const hidden=other.kind==='Secret'&&!other.seen
+   this.doorway(x,z,!!dx,this.source.locked,hidden)
+   const passage=new Group()
+   passage.position.set(x+dx*12,0,z+dy*12)
+   passage.rotation.y=Math.atan2(dx,dy)
+   for(const side of [-1,1])this.block(passage,wall,side*13,13,0,4,26,25)
+   this.block(passage,wall,0,27,0,30,4,26)
+   this.block(passage,tileColors[floor],0,-.55,0,25,1,26)
+   this.world.add(passage)
+   if(this.source.locked||hidden)this.obstacle(x,12,z,dx?5:24,24,dx?24:5)
   }
   for(const side of [-1,1]){
    for(const x of [0,80,160,224,288,352,432,512]){
     const door=x===224||x===288
     const depth=side<0?10:H-10
     const len=door?34:72
-    this.block(this.world,wall,x,side>0?2:7,depth,len,side>0?4:14,11)
+    this.block(this.world,wall,x,16,depth,len,32,11)
+    this.block(this.world,0x453a49,x,33,depth,len,3,17)
    }
-   if(!sides.has('0,'+side))this.block(this.world,wall,W/2,5,side<0?10:H-10,40,10,11)
+   if(!sides.has('0,'+side))this.block(this.world,wall,W/2,16,side<0?10:H-10,40,32,11)
    const split=sides.has(side+',0')
    for(const [start,end] of split?[[16,H/2-20],[H/2+20,H-16]]:[[16,H-16]]){
-    this.block(this.world,wall,side<0?9:W-9,4,(start+end)/2,9,8,end-start)
+    this.block(this.world,wall,side<0?9:W-9,16,(start+end)/2,9,32,end-start)
    }
   }
   for(const p of this.source.pillars){
+   this.obstacle(p.x,9,p.y,p.r*2,18,p.r*2)
    this.mesh(this.world,this.cylinder,wall,p.x,8,p.y,p.r,16,p.r)
    this.mesh(this.world,this.cylinder,tileColors[floor],p.x,17,p.y,p.r+1,3,p.r+1)
   }
@@ -316,8 +375,9 @@ export class ExperimentalRenderer {
     continue
    }
    const isWall=rect.w>40||rect.h>40
-   const tall=isWall?(rect.w>rect.h&&z>280?6:13):8
+   const tall=isWall?29:8
    this.block(this.world,isWall?wall:0x806550,x,tall/2,z,rect.w,tall,rect.h)
+   if(!isWall)this.obstacle(x,tall/2,z,rect.w,tall,rect.h)
    this.block(this.world,isWall?0xa096a3:0xad8766,x,tall,z,rect.w+1,1.4,rect.h+1)
   }
   for(const side of [0,1]){
@@ -333,10 +393,13 @@ export class ExperimentalRenderer {
   const main=this.knight
   main.root.position.set(source.player.x,0,source.player.y)
   this.marker(source.player.x,source.player.y,9,0x211b2a,.52,true)
-  main.root.rotation.y=source.mode==='run'?Math.PI/2-source.aimAngle:source.player.flipX?-Math.PI/2:0
-  main.root.scale.y=source.elapsed<source.rollUntil?.63:1
+  const rolling=source.elapsed<source.rollUntil
+  const swing=Math.max(0,source.lastSwingUntil-source.elapsed)/150
+  main.root.rotation.y=rolling?Math.atan2(source.dx,source.dy):source.mode==='run'?Math.PI/2-source.aimAngle:this.controls.yaw
+  main.root.rotation.x=rolling?Math.PI*2*(1-(source.rollUntil-source.elapsed)/205):0
+  main.root.position.y=rolling?9:0
   this.equip(source.mode==='run'?source.bridge.loadout[source.bridge.slot]:undefined)
-  main.weapon!.rotation.z=source.elapsed<source.lastSwingUntil?-.95:.35
+  main.weapon!.rotation.set(.45,swing?1.25-swing*2.9:0,.35)
   main.limbs?.forEach((limb,index)=>limb.rotation.x=moving?Math.sin(time/78+index*Math.PI)*.35:0)
   const present=new Set(source.foes.filter(foe=>foe.hp>0))
   for(const [foe,model] of this.actorsByFoe){
@@ -357,15 +420,20 @@ export class ExperimentalRenderer {
     this.actorsByFoe.set(foe,model)
    }
    const size=foe.radius/8
+   const dx=foe.x-model.root.position.x,dz=foe.y-model.root.position.z
    model.root.position.set(foe.x,foe.abyss&&foe.kind===2&&!foe.boss?3+Math.sin(time/130):0,foe.y)
-   model.root.rotation.y=Math.atan2(source.player.x-foe.x,source.player.y-foe.y)
+   model.root.rotation.y=foe.strike>source.elapsed||foe.strikePreview||foe.miniWarning||Math.hypot(dx,dz)<.15?Math.atan2(source.player.x-foe.x,source.player.y-foe.y):Math.atan2(dx,dz)
    model.root.scale.set(size,size*(foe.strike>source.elapsed?.89:1),size)
    if(model.weapon)model.weapon.rotation.z=foe.strike>source.elapsed?-1:.3
    this.marker(foe.x,foe.y,foe.radius,0x211b2a,.52,true)
    if(foe.elite)this.marker(foe.x,foe.y,foe.radius+2,0xffcd78,.8)
    if(foe.hp<foe.max){
     const bar=foe.hp/foe.max*foe.radius*2
-    this.marker(foe.x-foe.radius+bar/2,foe.y+foe.radius+6,bar,0xdf877c,.95,false,true,2)
+    this.marker(foe.x,foe.y,bar,0xdf877c,.95,false,true,1)
+    const hp=this.markers[this.markerCount-1].mesh
+    hp.position.y=24*size
+    hp.scale.set(bar,1.1,.15)
+    hp.quaternion.copy(this.camera.quaternion)
    }
   }
  }
@@ -433,7 +501,7 @@ export class ExperimentalRenderer {
    mesh.visible=!!shot
    if(!shot)continue
    mesh.geometry=shot.crescent?this.torus:this.stone
-   mesh.position.set(shot.x,3.4,shot.y)
+   mesh.position.set(shot.x,shot.height??(shot.crescent?9:6),shot.y)
    mesh.rotation.set(shot.crescent?Math.PI/2:0,-Math.atan2(shot.vy,shot.vx),0)
    mesh.scale.set(shot.crescent?6:5,shot.crescent?6:2.5,2.6)
    mesh.material.color.setHex(elements[Object.keys(shot.effects)[0]]??(shot.friendly?0xffd486:0xff759a))
@@ -455,28 +523,10 @@ export class ExperimentalRenderer {
    model.rotation.y=time/620
   }
  }
- private placeCamera(time:number){
-  const {player,mode}=this.source
-  const castle=mode==='castle'
-  const vertical=height/(300/Math.hypot(300,205))
-  this.cameraGoal.set(
-   castle?Math.max(width/2,Math.min(castleWidth-width/2,player.x)):W/2+(player.x-W/2)*.055,
-   0,
-   castle?Math.max(vertical/2,Math.min(castleHeight-vertical/2,player.y)):H/2+(player.y-H/2)*.055,
-  )
-  if(this.previousMode!==mode)this.cameraCenter.copy(this.cameraGoal)
-  else this.cameraCenter.lerp(this.cameraGoal,1-Math.exp(-Math.min(50,Math.max(0,time-this.lastTime))/116))
-  this.camera.position.set(this.cameraCenter.x,300,this.cameraCenter.z+205)
-  this.camera.lookAt(this.cameraCenter)
-  this.camera.updateMatrixWorld()
+ private placeCamera(time:number,snap:boolean){
+  this.chase.setDirection(this.controls.yaw,this.controls.pitch)
+  this.chase.follow(this.source.player.x,this.source.player.y,Math.min(50,Math.max(0,time-this.lastTime)),snap)
   this.lastTime=time
-  this.previousMode=mode
- }
- groundPoint(x:number,y:number){
-  this.ndc.set(x/W*2-1,1-y/H*2)
-  this.ray.setFromCamera(this.ndc,this.camera)
-  if(!this.ray.ray.intersectPlane(ground,this.projected))return {x,y}
-  return {x:this.projected.x,y:this.projected.z}
  }
  frame(time:number){
   if(this.failed)return
@@ -484,22 +534,33 @@ export class ExperimentalRenderer {
   const visible=!!player&&(mode==='castle'||mode==='run')
   this.renderer.domElement.hidden=!visible
   this.labels.hidden=!visible||mode!=='castle'
+  this.display.hidden=!visible||this.source.bridge.paused
+  this.aimDot.hidden=mode!=='run'||!this.controls.locked
+  this.pointerPrompt.hidden=this.controls.locked
+  this.dodgeMeter.hidden=mode!=='run'||!this.controls.locked
+  this.dodgeMeter.value=Math.max(0,Math.min(1,1-(this.source.nextRoll-this.source.elapsed)/this.source.rollCooldown))
+  this.doorPrompt.hidden=!this.controls.locked||!this.source.nearbyDoor()
+  this.doorPrompt.textContent='E · Enter doorway'
   this.host.classList.toggle('has-experimental-view',visible)
   if(!visible)return
-  if(visualRevision!==this.revision){
+  const changed=visualRevision!==this.revision
+  if(changed){
+   this.chase.blockers.length=0
    this.world.clear()
    this.labels.replaceChildren()
    if(mode==='castle')this.castle()
    else this.dungeon()
    this.revision=visualRevision
   }
-  this.placeCamera(time)
+  this.placeCamera(time,changed||this.previousMode!==mode)
+  this.previousMode=mode
   this.drawEffects(time)
   this.updateActors(time)
   for(const marker of this.markers.slice(this.markerCount))marker.mesh.visible=false
   if(mode==='castle')stations.forEach((s,index)=>{
    const label=this.labels.children[index] as HTMLSpanElement
-   this.projected.set(s.x+s.w/2,5,s.y+23).project(this.camera)
+   this.projected.set(s.x+s.w/2,25,s.y+23).project(this.camera)
+   label.style.display=this.projected.z>=-1&&this.projected.z<=1?'':'none'
    label.style.left=(this.projected.x*.5+.5)*100+'%'
    label.style.top=(.5-this.projected.y*.5)*100+'%'
   })
@@ -509,6 +570,8 @@ export class ExperimentalRenderer {
   this.renderer.domElement.removeEventListener('webglcontextlost',this.onContextLost)
   this.renderer.domElement.remove()
   this.labels.remove()
+  this.display.remove()
+  this.controls.dispose()
   this.host.classList.remove('has-experimental-view')
   const geometries=[this.cube,this.stone,this.cylinder,this.disc,this.ring,this.arc,this.floorPlane,this.torus]
   const materials:Material[]=[...this.materials.values(),...this.floorMaterials.values(),...this.markers.map(entry=>entry.mesh.material),...this.shots.map(mesh=>mesh.material)]

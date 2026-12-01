@@ -91,7 +91,12 @@ class Game implements CombatBridge {
    if(this.scene.mode!=='run') return
    if(event.code==='Tab'&&(this.menu==='map'||!this.paused)) this.menu==='map'?this.resume():this.mapMenu()
    if(!this.paused&&event.code==='Space')this.scene.rollQueued=true
-   if(!this.paused&&(event.code==='KeyE'||event.code==='KeyF'))this.scene.relicQueued.add(event.code==='KeyE'?0:1)
+   if(!this.paused&&(event.code==='KeyE'||event.code==='KeyF')){
+    const door=event.code==='KeyE'&&this.renderer3d?this.scene.nearbyDoor():undefined
+    if(event.code==='KeyE'&&this.renderer3d&&this.canInteract())this.interact()
+    else if(door)this.enter(door.id,door.dx,door.dy)
+    else this.scene.relicQueued.add(event.code==='KeyE'?0:1)
+   }
    if(!this.paused&&event.code==='KeyQ')this.switchWeapon()
    if(event.code==='KeyR'){
     if(this.menu==='relics')this.resume()
@@ -121,7 +126,7 @@ class Game implements CombatBridge {
  private async setGraphics(mode:'2d'|'3d'){
   const request=++this.graphicsRequest
   if(mode==='2d'){
-   this.scene.projectPointer=undefined
+   this.scene.thirdPerson=undefined
    const renderer=this.renderer3d
    this.renderer3d=undefined
    this.graphicsMode='2d'
@@ -134,10 +139,10 @@ class Game implements CombatBridge {
   try{
    const {ExperimentalRenderer}=await import('./render3d')
    if(request!==this.graphicsRequest)return
-   renderer=new ExperimentalRenderer(this.scene,document.querySelector<HTMLElement>('#game')!,()=>this.graphicsFallback())
+   renderer=new ExperimentalRenderer(this.scene,document.querySelector<HTMLElement>('#game')!,()=>this.graphicsFallback(),()=>this.scene.mode==='castle'?this.castlePause():this.pause())
    renderer.frame(performance.now())
    this.renderer3d=renderer
-   this.scene.projectPointer=(x,y)=>renderer!.groundPoint(x,y)
+   this.scene.thirdPerson=renderer
    this.graphicsMode='3d'
    this.saveGraphics()
   }catch{
@@ -152,11 +157,20 @@ class Game implements CombatBridge {
    await this.setGraphics(mode)
    if(this.menu==='experimental')this.experimentalMenu()
   }
-  this.dialog('Graphics','Experimental settings',this.graphicsMessage,[
+  const sensitivity=document.createElement('label')
+  if(this.renderer3d){
+   sensitivity.textContent='Mouse sensitivity '
+   const slider=document.createElement('input')
+   slider.type='range';slider.min='.25';slider.max='3';slider.step='.05'
+   slider.value=String(this.renderer3d.controls.sensitivity)
+   slider.oninput=()=>this.renderer3d?.controls.setSensitivity(slider.valueAsNumber)
+   sensitivity.append(slider)
+  }
+  this.dialog('Graphics','Experimental settings',this.graphicsMessage||(this.renderer3d?'Click the game to capture the mouse. Escape releases it.':''),[
    {title:'Classic 2D',disabled:this.graphicsMode==='2d',action:()=>void choose('2d')},
    {title:'Experimental 3D',disabled:this.graphicsMode==='3d',action:()=>void choose('3d')},
    {title:'Back',action:()=>this.castleInteract()},
-  ])
+  ],sensitivity)
   this.menu='experimental'
  }
 
@@ -347,6 +361,11 @@ class Game implements CombatBridge {
   return {title:relic.name,detail:rarity[relic.rank]+' · '+relic.detail,action:()=>this.addRelic(relic,done)}
  }
  weaponStats(w:Weapon){return `${w.damage} damage · ${(this.attackDelay(w)/1000).toFixed(2)} s · ${w.range} range${w.effect?' · '+w.effect:''}${w.name===abyssalWeapon?' · Every fourth swing releases a piercing void crescent':''}`}
+ canInteract(){
+  const {room}=this
+  return Phaser.Math.Distance.Between(this.scene.player.x,this.scene.player.y,W/2,H/2)<=42&&
+   (room.portal||room.kind==='Shop'||!room.used&&['Treasure','Curse Altar','Blacksmith','Secret','Event'].includes(room.kind))
+ }
  interact(){
   const {room}=this
   if(Phaser.Math.Distance.Between(this.scene.player.x,this.scene.player.y,W/2,H/2)>42)return
@@ -428,9 +447,10 @@ class Game implements CombatBridge {
   if(abyssWon)overlay.querySelector('.panel')?.classList.add('abyss-victory')
   this.menu='summary'
  }
- halt(){this.paused=true;hud.hidden=true;if(this.scene.player)this.scene.showCover()}
+ halt(){this.renderer3d?.controls.release();this.paused=true;hud.hidden=true;if(this.scene.player)this.scene.showCover()}
  mount(title:string,label:string,description:string,choices:Choice[],extra?:HTMLElement){
   this.paused=true
+  this.renderer3d?.controls.release()
   const modal=document.createElement('div');modal.className='modal'
   const panel=document.createElement('section');panel.className='panel'
   const eyebrow=document.createElement('div');eyebrow.className='eyebrow';eyebrow.textContent=label
@@ -691,10 +711,11 @@ class Game implements CombatBridge {
   const boss=this.scene.foes.find(f=>f.large&&f.hp>0)
   const area=floors[this.floor]
   const treasure=this.room.neighbors.map(id=>this.rooms[id]).find(room=>room.kind==='Treasure'&&!room.used)
-  const hint=this.room.portal?'G · Abyssal portal':this.room.kind==='Treasure'&&!this.room.used?'G · Open chest for a guaranteed relic'
+  const interaction=this.renderer3d?'E':'G'
+  const hint=this.room.portal?interaction+' · Abyssal portal':this.room.kind==='Treasure'&&!this.room.used?interaction+' · Open chest for a guaranteed relic'
    : !this.levels.size&&this.room.kind==='Entry'?'Find your first relic in the treasure room after the first fight'
    : !this.levels.size&&treasure&&!this.scene.locked?'Treasure chest '+(treasure.y<this.room.y?'north':'south')+' · Guaranteed relic'
-   : !this.room.used&&['Shop','Event','Blacksmith','Secret','Curse Altar'].includes(this.room.kind)?'G · '+this.room.kind:''
+   : !this.room.used&&['Shop','Event','Blacksmith','Secret','Curse Altar'].includes(this.room.kind)?interaction+' · '+this.room.kind:''
   const toast=performance.now()<this.toastTimer?this.toast:''
   hud.innerHTML=`<div class="status"><div>${Math.ceil(this.hp)} / ${this.maxHP} HP</div><div class="hp">${bar(this.hp/this.maxHP)}</div><div class="gold">◆ ${this.save.gold}</div><div>${this.floor+1} · ${this.floor===3?area.name:area.biomes[this.room.patch]}</div>${this.scene.locked&&this.scene.totalWaves?`<div>Wave ${this.scene.wave} / ${this.scene.totalWaves}</div>`:''}${this.contract?`<div>${this.contract.name} · ${this.contract.remaining} left</div>`:''}</div>
    <div class="mini">${this.mapMarkup(false)}</div>
