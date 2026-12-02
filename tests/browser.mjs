@@ -683,7 +683,7 @@ try {
   const boss=scene.foes.find(foe=>foe.boss)
   scene.miniPool(scene.player,boss,25,400)
   const pool=scene.hazards.at(-1)
-  return {projectileGrace,groundWarning:pool.activeAt-scene.elapsed===680}
+  return {projectileGrace,groundWarning:pool.activeAt===scene.elapsed+1000}
  })
  assert.deepEqual(closeRangeSafety,{projectileGrace:true,groundWarning:true})
  await read(g=>{
@@ -827,6 +827,91 @@ try {
   }
   return results
  })
+ const checkCircleWarnings=()=>read(async g=>{
+  const {circleWarningColor}=await import('/src/art.ts')
+  const scene=g.scene
+  const results=[]
+  for(const [floor,monster] of [[0,null],[1,'mushroom'],[2,'warlock'],[3,null]]){
+   g.beginFloor(floor)
+   g.enter(g.rooms.find(room=>room.kind==='Combat').id,0,0)
+   scene.pillars=[]
+   scene.hazards=[]
+   scene.shots=[]
+   scene.player.setPosition(256,144)
+   const started=scene.elapsed
+   const foe=scene.foes[0]
+   if(monster){
+    foe.x=232;foe.y=144;foe.attacks=2
+    scene.monsterAttack(foe,monster,0)
+   }else scene.miniPool(scene.player,foe,25,400)
+   const [area]=scene.hazards
+   const {x,y,r,activeAt}=area
+   const visuals=()=>{
+    const renderer=g.renderer3d
+    if(renderer){
+     renderer.drawEffects(performance.now())
+     return renderer.markers.slice(0,renderer.markerCount).filter(({mesh})=>mesh.position.x===x&&mesh.position.z===y)
+      .map(({mesh})=>[mesh.geometry===renderer.disc?'fill':mesh.geometry===renderer.ring?'outline':'other',mesh.scale.x,mesh.material.color.getHex()])
+    }
+    const draws=[]
+    const fx=scene.fx,stroke=fx.strokeCircle,fill=fx.fillCircle,style=fx.lineStyle
+    let color
+    try{
+     fx.lineStyle=function(width,tint,alpha){color=tint;return style.call(this,width,tint,alpha)}
+     fx.strokeCircle=function(cx,cy,radius){if(cx===x&&cy===y)draws.push(['outline',radius,color]);return stroke.call(this,cx,cy,radius)}
+     fx.fillCircle=function(cx,cy,radius){if(cx===x&&cy===y)draws.push(['fill',radius]);return fill.call(this,cx,cy,radius)}
+     scene.renderFX(0)
+    }finally{
+     fx.strokeCircle=stroke;fx.fillCircle=fill;fx.lineStyle=style
+    }
+    return draws
+   }
+   const warning=visuals()
+   const promptInside=!g.renderer3d||!g.renderer3d.circlePrompt.hidden
+   const hits=[]
+   const hitPlayer=scene.hitPlayer
+   const enemy=scene.enemy
+   try{
+    scene.hitPlayer=amount=>hits.push(amount)
+    scene.enemy=()=>{}
+    scene.invulnerable=0
+    scene.player.setPosition(x,y)
+    scene.elapsed=activeAt-2
+    scene.update(0,1)
+    const safeDuringWarning=hits.length===0
+    scene.player.setPosition(x+r+1,y)
+    const stillFixed=scene.hazardRadius(area)===r&&JSON.stringify(visuals())===JSON.stringify(warning)
+    const promptOutside=!g.renderer3d||g.renderer3d.circlePrompt.hidden
+    scene.update(0,1)
+    const safeOutside=hits.length===0
+    const active=visuals()
+    scene.player.setPosition(x+r-1,y)
+    scene.update(0,1)
+    const hitOnEntry=hits.length===1&&hits[0]===area.damage
+    hits.length=0
+    if(area.hit)area.hit.spent=false
+    scene.elapsed=activeAt-1
+    scene.update(0,1)
+    results.push({
+     floor,oneSecond:activeAt===started+1000,safeDuringWarning,safeOutside,stillFixed,
+     underfootCue:promptInside&&promptOutside,hitOnEntry,
+
+     outlineOnly:JSON.stringify(warning)===JSON.stringify([['outline',r,circleWarningColor]]),
+     matchingArea:active.some(([type,radius])=>type==='fill'&&radius===r),
+     damagedInside:hits.length===1&&hits[0]===area.damage,
+    })
+   }finally{
+    scene.hitPlayer=hitPlayer
+    scene.enemy=enemy
+   }
+  }
+  return results
+ })
+ const circleChecks=await checkCircleWarnings()
+ assert.deepEqual(circleChecks,[0,1,2,3].map(floor=>({
+  floor,oneSecond:true,safeDuringWarning:true,safeOutside:true,stillFixed:true,
+  outlineOnly:true,matchingArea:true,damagedInside:true,underfootCue:true,hitOnEntry:true,
+ })))
  const forestAndFortress=await checkFloorMonsters()
  const expectedEffects={
   wolf:[0,0,null,true,false,false],spider:[3,0,null,false,false,false],
@@ -899,6 +984,7 @@ try {
  await page.getByRole('button',{name:'Begin descent'}).click()
  await capture()
  assert.deepEqual(await checkFloorMonsters(),forestAndFortress)
+ assert.deepEqual(await checkCircleWarnings(),circleChecks)
  await read(g=>g.beginFloor(0))
  for(let floor=0;floor<4;floor++){
   await read(g=>{

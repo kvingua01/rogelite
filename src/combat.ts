@@ -1,6 +1,6 @@
 import { floorMonsters, monsterRosters, type MonsterId } from './floor-monsters'
 import Phaser from 'phaser'
-import { abyssDecor, arena, cover, drawAbyssPortal, H, textures, tones, W } from './art'
+import { abyssDecor, arena, circleWarningColor, cover, drawAbyssPortal, H, textures, tones, W } from './art'
 import { type Effect, type Relic, type Weapon } from './data'
 import { floors, type HealingPickup, type Room } from './dungeon'
 import { encounters, enemyTiming, regularAttackRate, waveCount, waveSize } from './balance'
@@ -11,6 +11,8 @@ import { canWalk, castleHeight, castleSolids, castleSpawn, castleWidth, drawCast
 import { activeDamage, bellHeal, bellRadius, chaliceHeal, dotDuration, dotRate, duskHeal, frostDuration, mirrorRange, rimeDamage, shadowDamage, wardDuration } from './relic-effects'
 
 const clamp = Phaser.Math.Clamp
+const circleWarningDuration=1000
+const existingEruptionPoolWarning=680
 const weaponRelicSynergies=[
  {weapon:'Cinder Hammer',relic:'Cinder Heart',level:2,contract:'',result:'blast'},
  {weapon:'',relic:'',level:0,contract:'Ashen Bargain',result:'blast'},
@@ -464,10 +466,16 @@ export class Combat extends Phaser.Scene {
   if(after===0)execute()
   else this.pending.push({owner,time:this.elapsed+after,execute})
  }
- miniPool(point:Point,foe:Foe,radius:number,life:number){
-  const x=clamp(point.x,36,W-36),y=clamp(point.y,38,H-38)
+ private warnedCircle(area:Omit<Hazard,'activeAt'|'life'>,duration:number,warning=circleWarningDuration){
+  const activeAt=this.elapsed+warning
+  this.hazards.push({...area,activeAt,life:activeAt+duration})
+ }
+ miniPoolCenter(point:Point){
+  return {x:clamp(point.x,36,W-36),y:clamp(point.y,38,H-38)}
+ }
+ miniPool(point:Point,foe:Foe,radius:number,life:number,warning=circleWarningDuration){
   const color=effectColor[foe.mini?.element??'shadow']
-  this.hazards.push({x,y,r:radius,activeAt:this.elapsed+680,life:this.elapsed+680+life,damage:foe.damage,color})
+  this.warnedCircle({...this.miniPoolCenter(point),r:radius,damage:foe.damage,color},life,warning)
  }
  miniFire(foe:Foe,angle:number,count:number,arc:number,offset=0){
   const speed=(foe.abyss?152:113+this.bridge.floor*9)+foe.phase*10
@@ -512,7 +520,7 @@ export class Combat extends Phaser.Scene {
     this.arenaStep(p,Math.atan2(p.y-foe.y,p.x-foe.x),30,7)
   }
  }
- useMiniAttack(foe:Foe,attack:Attack,aim:Point){
+ useMiniAttack(foe:Foe,attack:Attack,aim:Point,eruptionPreviewed=false){
   const angle=foe.angle
   const phase=foe.phase
   switch(attack){
@@ -556,7 +564,7 @@ export class Combat extends Phaser.Scene {
     this.miniFire(foe,Math.atan2(aim.y-foe.y,aim.x-foe.x),5,.25)
     break
    case 'eruption':
-    this.miniPool(aim,foe,25+phase*3,440)
+    this.miniPool(aim,foe,25+phase*3,440,eruptionPreviewed?existingEruptionPoolWarning:circleWarningDuration)
     for(const side of [-1,1])this.queue(foe,195,()=>this.miniPool({
      x:aim.x+Math.cos(angle+Math.PI/2)*side*43,y:aim.y+Math.sin(angle+Math.PI/2)*side*43,
     },foe,21,440))
@@ -617,7 +625,7 @@ export class Combat extends Phaser.Scene {
     foe.attacks++
     foe.strike=this.elapsed+190
     foe.next=this.elapsed+[840,655,500][phase]+(['spiral','trail','summon'].includes(warning.attack)?220:0)
-    this.useMiniAttack(foe,warning.attack,warning.aim)
+    this.useMiniAttack(foe,warning.attack,warning.aim,true)
    }
    if(this.bridge.paused)return
   }else if(!warning&&this.elapsed>=foe.next){
@@ -801,7 +809,7 @@ export class Combat extends Phaser.Scene {
     const distance=Math.min(113,Math.hypot(p.x-x,p.y-y)*.89)
     const center={x:x+Math.cos(angle)*distance,y:y+Math.sin(angle)*distance}
     if(this.arenaSight(foe,center)&&this.arenaOpen(center,5))
-     this.hazards.push({...center,origin:{x,y},r:24,start:this.elapsed,life:this.elapsed+940,damage,color,style:'cloud',hit:{spent:false}})
+     this.warnedCircle({...center,origin:{x,y},r:24,damage,color,style:'cloud',hit:{spent:false}},940)
     break
    }
    case 'tree':{
@@ -840,7 +848,7 @@ export class Combat extends Phaser.Scene {
      const distance=Math.min(105,Math.hypot(this.player.x-x,this.player.y-y)*.73)
      const center={x:x+Math.cos(angle)*distance,y:y+Math.sin(angle)*distance}
      if(this.arenaSight(foe,center)&&this.arenaOpen(center,5))
-      this.hazards.push({...center,origin:{x,y},r:22,start:this.elapsed,life:this.elapsed+315,damage,color,style:'fire',hit:{spent:false}})
+      this.warnedCircle({...center,origin:{x,y},r:22,damage,color,style:'fire',hit:{spent:false}},315)
     }
     break
   }
@@ -898,7 +906,6 @@ export class Combat extends Phaser.Scene {
  }
  hazardRadius(h:Hazard){
   if(h.style==='wave')return h.r*clamp((this.elapsed-h.start!)/(h.life-h.start!),0,1)
-  if(h.style==='cloud')return h.r*clamp((this.elapsed-h.start!)/230,.25,1)
   return h.r
  }
  enemy(foe:Foe,delta:number) {
@@ -917,10 +924,10 @@ export class Combat extends Phaser.Scene {
   if(phase>foe.phase) {
    foe.phase=phase
    foe.sprite.setTint(0xd892b8)
-   this.hazards.push({x:foe.x,y:foe.y,r:48,activeAt:this.elapsed+680,life:this.elapsed+900,damage:foe.damage,color:0xf0a279})
-   if(b.floor===1) for(const [dx,dy] of [[-60,0],[60,0],[0,-51],[0,51]]) this.hazards.push({
-    x:clamp(foe.x+dx,26,W-26),y:clamp(foe.y+dy,28,H-28),r:31,activeAt:this.elapsed+680,life:this.elapsed+910,damage:foe.damage+5,color:0xc8b46e,
-   })
+   this.warnedCircle({x:foe.x,y:foe.y,r:48,damage:foe.damage,color:0xf0a279},220)
+   if(b.floor===1) for(const [dx,dy] of [[-60,0],[60,0],[0,-51],[0,51]]) this.warnedCircle({
+    x:clamp(foe.x+dx,26,W-26),y:clamp(foe.y+dy,28,H-28),r:31,damage:foe.damage+5,color:0xc8b46e,
+   },230)
    if(b.floor===2&&phase===2) for(let i=0;i<16;i++)this.projectile(foe.x,foe.y,angle+.2+i*Math.PI/8,126,480,foe.damage,false,{fire:1})
    if(b.floor===0) for(const dy of [-36,36]){
     const x=clamp(foe.x-Math.cos(angle)*57,42,W-42)
@@ -965,7 +972,7 @@ export class Combat extends Phaser.Scene {
     const count=foe.large?3+phase:1
     const aim={x:p.x,y:p.y}
     for(let i=0;i<count;i++)this.queue(foe,i*70,()=>{
-     this.hazards.push({x:clamp(aim.x+(i%2?(i+1)*16:-i*13),26,W-26),y:clamp(aim.y+i*12-8,28,H-28),r:foe.large?22:16,activeAt:this.elapsed+680,life:this.elapsed+1380,damage:foe.damage,color})
+     this.warnedCircle({x:clamp(aim.x+(i%2?(i+1)*16:-i*13),26,W-26),y:clamp(aim.y+i*12-8,28,H-28),r:foe.large?22:16,damage:foe.damage,color},700)
     })
    } else {
     const radial=pattern===5||pattern===6
@@ -1078,9 +1085,13 @@ export class Combat extends Phaser.Scene {
   const g=this.fx.clear()
   for(const h of this.hazards) {
    if(this.elapsed>=h.life)continue
-   const active=this.elapsed>=(h.activeAt??0)
-   if(h.style!=='wave')g.fillStyle(h.color,active?.25:.09).fillCircle(h.x,h.y,this.hazardRadius(h))
-   g.lineStyle(h.style==='wave'?4:active?1:2,active?h.color:0xffa083,.8).strokeCircle(h.x,h.y,this.hazardRadius(h))
+   if(this.elapsed<(h.activeAt??0)){
+    g.lineStyle(2,circleWarningColor,1).strokeCircle(h.x,h.y,h.r)
+    continue
+   }
+   const radius=this.hazardRadius(h)
+   if(h.style!=='wave')g.fillStyle(h.color,.25).fillCircle(h.x,h.y,radius)
+   g.lineStyle(h.style==='wave'?4:1,h.color,.8).strokeCircle(h.x,h.y,radius)
   }
   for(const f of this.foes) if(f.hp>0){
    const preview=f.strikePreview
@@ -1093,8 +1104,8 @@ export class Combat extends Phaser.Scene {
    if(warning){
     g.lineStyle(2,0xff735b,.9)
     if(warning.attack==='eruption'){
-     g.fillStyle(0xf45c4c,.22).fillCircle(warning.aim.x,warning.aim.y,25+f.phase*3)
-     g.strokeCircle(warning.aim.x,warning.aim.y,25+f.phase*3)
+     const center=this.miniPoolCenter(warning.aim)
+     g.lineStyle(2,circleWarningColor,1).strokeCircle(center.x,center.y,25+f.phase*3)
     }else if(['phase','spin','slam','spiral','summon'].includes(warning.attack)){
      g.strokeCircle(f.x,f.y,f.radius+9)
     }else{

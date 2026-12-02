@@ -1,6 +1,7 @@
 import Phaser from 'phaser'
 import { floorMonsters } from './floor-monsters'
 
+export const circleWarningColor = 0xff4b53
 export const W = 512, H = 288
 export const tones = [0xbcc5d3,0x9caf80,0xba88d3,0xe1a170,0x83bbb1,0xd98590,0xc8ba7e]
 const knight = [

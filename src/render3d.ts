@@ -6,7 +6,7 @@ import {
  PerspectiveCamera, Plane, PlaneGeometry, Ray, RepeatWrapping, RingGeometry, Scene, SRGBColorSpace,
  TorusGeometry, Vector3, WebGLRenderer, type BufferGeometry, type Material,
 } from 'three'
-import { H, tones, W } from './art'
+import { circleWarningColor, H, tones, W } from './art'
 import { castleHeight, castleWidth, stationPoint, stations } from './castle'
 import type { Combat } from './combat'
 import { floors } from './dungeon'
@@ -53,6 +53,7 @@ export class ExperimentalRenderer {
  private readonly dodgeMeter=document.createElement('progress')
  private readonly pointerPrompt=document.createElement('span')
  private readonly doorPrompt=document.createElement('span')
+ private readonly circlePrompt=document.createElement('span')
  private readonly projected=new Vector3()
  private readonly actorsByFoe=new Map<Foe,Model>()
  private readonly enemyPools=new Map<string,Model[]>()
@@ -84,7 +85,10 @@ export class ExperimentalRenderer {
   this.pointerPrompt.className='first-person-capture'
   this.pointerPrompt.textContent='Click to capture mouse'
   this.doorPrompt.className='first-person-door'
-  this.display.append(this.aimDot,this.dodgeMeter,this.pointerPrompt,this.doorPrompt)
+  this.circlePrompt.className='first-person-circle-warning'
+  this.circlePrompt.textContent='Move out of the red circle'
+  this.circlePrompt.hidden=true
+  this.display.append(this.aimDot,this.dodgeMeter,this.pointerPrompt,this.doorPrompt,this.circlePrompt)
   this.renderer.setPixelRatio(Math.min(1.5,window.devicePixelRatio||1))
   this.renderer.setSize(960,540,false)
   this.renderer.setClearColor(0x14121d)
@@ -511,13 +515,21 @@ export class ExperimentalRenderer {
  private drawEffects(time:number){
   this.markerCount=0
   const source=this.source
+  let insideWarning=false
   if(source.mode==='run'){
+   const warnCircle=(x:number,z:number,radius:number)=>{
+    this.marker(x,z,radius,circleWarningColor,1)
+    if(Math.hypot(source.player.x-x,source.player.y-z)<radius)insideWarning=true
+   }
    for(const h of source.hazards){
     if(h.life<=source.elapsed)continue
-    const active=source.elapsed>=(h.activeAt??0)
+    if(source.elapsed<(h.activeAt??0)){
+     warnCircle(h.x,h.y,h.r)
+     continue
+    }
     const radius=source.hazardRadius(h)
-    if(h.style!=='wave')this.marker(h.x,h.y,radius,h.color,active?.38:.18,true)
-    this.marker(h.x,h.y,radius,active?h.color:0xffa083,.9)
+    if(h.style!=='wave')this.marker(h.x,h.y,radius,h.color,.38,true)
+    this.marker(h.x,h.y,radius,h.color,.9)
     if(h.style){
      const color=h.color
      for(let i=0;i<8;i++){
@@ -542,8 +554,8 @@ export class ExperimentalRenderer {
     const warning=f.miniWarning
     if(warning){
      if(warning.attack==='eruption'){
-      this.marker(warning.aim.x,warning.aim.y,25+f.phase*3,0xff6d5d,.25,true)
-      this.marker(warning.aim.x,warning.aim.y,25+f.phase*3,0xff6d5d,.85)
+      const center=source.miniPoolCenter(warning.aim)
+      warnCircle(center.x,center.y,25+f.phase*3)
      }else if(['phase','spin','slam','spiral','summon'].includes(warning.attack))this.marker(f.x,f.y,f.radius+9,0xff7866,.85)
      else this.beam(f.x,f.y,warning.angle,Math.min(135,Math.hypot(warning.aim.x-f.x,warning.aim.y-f.y)))
     }
@@ -553,6 +565,7 @@ export class ExperimentalRenderer {
     this.marker(f.x,f.y,f.r*(f.angle===undefined?1.05-p*.5:1),f.color,p,false,false,2,f.angle)
    }
   }
+  this.circlePrompt.hidden=!insideWarning
   for(let index=0;index<Math.max(this.shots.length,source.shots.length);index++){
    const shot=source.mode==='run'?source.shots[index]:undefined
    let mesh=this.shots[index]
