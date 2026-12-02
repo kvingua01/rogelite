@@ -121,9 +121,9 @@ class Game implements CombatBridge {
  private graphicsFallback(){
   void this.setGraphics('2d')
   this.graphicsMessage='Experimental 3D could not start. Classic 2D is active.'
-  if(this.menu==='experimental')this.experimentalMenu()
+  if(this.menu==='graphics')this.graphicsMenu()
  }
- private async setGraphics(mode:'2d'|'3d'){
+ private async setGraphics(mode:'2d'|'3d',fromCastleMenu=false){
   const request=++this.graphicsRequest
   if(mode==='2d'){
    this.scene.firstPerson=undefined
@@ -138,7 +138,7 @@ class Game implements CombatBridge {
   let renderer:ExperimentalRenderer|undefined
   try{
    const {ExperimentalRenderer}=await import('./render3d')
-   if(request!==this.graphicsRequest)return
+   if(request!==this.graphicsRequest||fromCastleMenu&&(this.scene.mode!=='castle'||this.menu!=='graphics'))return
    renderer=new ExperimentalRenderer(this.scene,document.querySelector<HTMLElement>('#game')!,()=>this.graphicsFallback(),()=>this.scene.mode==='castle'?this.castlePause():this.pause())
    renderer.frame(performance.now())
    this.renderer3d=renderer
@@ -150,12 +150,12 @@ class Game implements CombatBridge {
    if(request===this.graphicsRequest)this.graphicsFallback()
   }
  }
- private experimentalMenu(){
-  if(this.scene.mode!=='castle'||this.scene.castleStation()?.name!=='Main Hall')return
+ private graphicsMenu(){
+  if(this.scene.mode!=='castle')return
   const choose=async(mode:'2d'|'3d')=>{
    this.graphicsMessage=''
-   await this.setGraphics(mode)
-   if(this.menu==='experimental')this.experimentalMenu()
+   await this.setGraphics(mode,true)
+   if(this.menu==='graphics')this.graphicsMenu()
   }
   const sensitivity=document.createElement('label')
   if(this.renderer3d){
@@ -166,12 +166,12 @@ class Game implements CombatBridge {
    slider.oninput=()=>this.renderer3d?.controls.setSensitivity(slider.valueAsNumber)
    sensitivity.append(slider)
   }
-  this.dialog('Graphics','Experimental settings',this.graphicsMessage||(this.renderer3d?'Click the game to capture the mouse. Escape releases it.':''),[
+  this.dialog('Settings','Graphics',this.graphicsMessage||(this.renderer3d?'Click the game to capture the mouse. Escape releases it.':''),[
    {title:'Classic 2D',disabled:this.graphicsMode==='2d',action:()=>void choose('2d')},
    {title:'Experimental First-Person 3D',disabled:this.graphicsMode==='3d',action:()=>void choose('3d')},
-   {title:'Back',action:()=>this.castleInteract()},
+   {title:'Back',action:()=>this.castlePause()},
   ],sensitivity)
-  this.menu='experimental'
+  this.menu='graphics'
  }
 
  persist(){try {localStorage.setItem(saveKey,JSON.stringify(this.save));this.hasSavedGame=true} catch {this.notice('Browser storage is unavailable')}}
@@ -503,6 +503,7 @@ class Game implements CombatBridge {
  castlePause(){
   this.dialog('The Last Keep','Paused','',[
    {title:'Resume',action:()=>this.castle()},
+   {title:'Graphics',action:()=>this.graphicsMenu()},
    ...this.classicGraphicsChoice(),
    {title:'Settings and controls',action:()=>this.settings(()=>this.castlePause())},
    {title:'Main menu',action:()=>this.main()},
@@ -514,18 +515,9 @@ class Game implements CombatBridge {
   this.sound(290)
   switch(station.name){
    case 'Blacksmith': this.craft();break
-   case 'Main Hall': {
+   case 'Main Hall':
     this.dialog(station.name,station.person,station.line,[{title:'Back to castle',action:()=>this.castle()}])
-    const title=overlay.querySelector('h2')!
-    const letter=station.person.lastIndexOf('e')
-    const trigger=document.createElement('button')
-    trigger.type='button'
-    trigger.className='steward-letter'
-    trigger.textContent=station.person[letter]
-    trigger.onclick=()=>this.experimentalMenu()
-    title.replaceChildren(station.person.slice(0,letter),trigger,station.person.slice(letter+1))
     break
-   }
    case 'Dungeon Gate': this.challengeMenu(station.line);break
    default: this.improve(station.name,station.person,station.line)
   }
